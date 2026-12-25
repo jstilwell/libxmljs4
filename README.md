@@ -10,7 +10,7 @@ A maintained fork of [libxmljs2](https://github.com/marudor/libxmljs2), which is
 npm install libxmljs4
 ```
 
-Requires Node.js `^22.22.2`, `^24.15.0`, or `>=26`. Prebuilt binaries ship for Linux (x64, arm64, Alpine x64), macOS (Apple silicon), and Windows (x64, arm64). Other platforms, including Intel Macs, compile on install, which needs Python 3, `make`, and a C++ compiler ([details](https://github.com/nodejs/node-gyp#installation)).
+Requires Node.js `^22.22.2`, `^24.15.0`, or `>=26`. Prebuilt binaries ship for Linux (x64 and arm64 with glibc 2.34 or later, Alpine x64), macOS (Apple silicon), and Windows (x64, arm64). Other platforms, including Intel Macs, compile on install, which needs Python 3, `make`, and a C++ compiler ([details](https://github.com/nodejs/node-gyp#installation)). On Linux with an older glibc, such as RHEL 8, install with `npm_config_build_from_source=true` to compile it.
 
 ## Usage
 
@@ -142,6 +142,8 @@ For untrusted input:
 - **Don't enable `noent`, `dtdload`, `dtdattr`, `dtdvalid`, or `xinclude`.** Each lets the document read local files (XXE). Network access is compiled out entirely.
 - **Don't enable `huge`.** It lifts libxml2's size and depth limits.
 - **Only validate against trusted schemas.** Schemas can include other files.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Migrating from libxmljs2
 
