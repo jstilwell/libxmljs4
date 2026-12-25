@@ -3,6 +3,7 @@
 #include <node.h>
 #include <node_buffer.h>
 
+#include <climits>
 #include <cstring>
 
 //#include <libxml/tree.h>
@@ -96,16 +97,34 @@ Napi::Value XmlDocument::Root(const Napi::CallbackInfo& info) {
 
   // set the element as the root element for the document
   // allows for proper retrieval of root later
-  XmlNode *node = info[0].IsObject()
-                      ? XmlNode::Unwrap(env, info[0].As<Napi::Object>())
-                      : nullptr;
+  XmlNode *node = XmlNode::Unwrap(info[0]);
   if ((node == nullptr) || !is_tree_node(node->xml_obj)) {
     Napi::TypeError::New(env, "root must be a node")
         .ThrowAsJavaScriptException();
     return env.Null();
   }
+  // libxml2 would merge the second text node into the first and free it.
+  if ((node->xml_obj->type == XML_TEXT_NODE) && (xml_obj->last != nullptr) &&
+      (xml_obj->last->type == XML_TEXT_NODE)) {
+    Napi::Error::New(env, "Document already contains text")
+        .ThrowAsJavaScriptException();
+    return env.Null();
+  }
+
+  if (node->xml_obj->doc != xml_obj) {
+    xmlNode *copy = xmlDocCopyNode(node->xml_obj, xml_obj, 1);
+    if (copy == nullptr) {
+      Napi::Error::New(env, "Failed to copy node to new Document.")
+          .ThrowAsJavaScriptException();
+      return env.Null();
+    }
+    xmlDocSetRootElement(xml_obj, copy);
+    return XmlNode::New(env, copy);
+  }
+
+  node->remove();
   xmlDocSetRootElement(xml_obj, node->xml_obj);
-  node->ref_wrapped_ancestor();
+  XmlNode::reconcile_namespaces(node->xml_obj);
   return info[0];
 }
 
@@ -177,8 +196,14 @@ Napi::Value XmlDocument::SetDtd(const Napi::CallbackInfo& info) {
   // us to.
   xmlDtdPtr dtd = xmlGetIntSubset(xml_obj);
 
-  xmlUnlinkNode((xmlNodePtr)dtd);
-  xmlFreeNode((xmlNodePtr)dtd);
+  if (dtd != NULL) {
+    xmlUnlinkNode((xmlNodePtr)dtd);
+    if ((dtd->children == NULL) && (dtd->_private == NULL)) {
+      xmlFreeDtd(dtd);
+    } else {
+      retired_dtds.push_back(dtd);
+    }
+  }
 
   xmlCreateIntSubset(xml_obj, (const xmlChar *)name.c_str(),
                      (const xmlChar *)extId, (const xmlChar *)sysId);
@@ -196,28 +221,8 @@ Napi::Value XmlDocument::ToString(const Napi::CallbackInfo& info) {
   if (info.Length() > 0 && info[0].IsObject()) {
     Napi::Object obj = info[0].As<Napi::Object>();
 
-    // drop the xml declaration
-    Napi::Value declarationVal = obj.Get("declaration");
-    if (declarationVal.IsBoolean() && !declarationVal.As<Napi::Boolean>().Value()) {
-      options |= XML_SAVE_NO_DECL;
-    }
-
-    // format save output
-    Napi::Value formatVal = obj.Get("format");
-    if (formatVal.IsBoolean() && formatVal.As<Napi::Boolean>().Value()) {
-      options |= XML_SAVE_FORMAT;
-    }
-
-    // no empty tags (only works with XML) ex: <title></title> becomes <title/>
-    Napi::Value selfCloseVal = obj.Get("selfCloseEmpty");
-    if (selfCloseVal.IsBoolean() && !selfCloseVal.As<Napi::Boolean>().Value()) {
-      options |= XML_SAVE_NO_EMPTY;
-    }
-
-    // format with non-significant whitespace
-    Napi::Value whitespaceVal = obj.Get("whitespace");
-    if (whitespaceVal.IsBoolean() && whitespaceVal.As<Napi::Boolean>().Value()) {
-      options |= XML_SAVE_WSNONSIG;
+    if (!ReadSaveOptions(obj, options)) {
+      return env.Null();
     }
 
     Napi::Value encodingOpt = obj.Get("encoding");
@@ -225,23 +230,8 @@ Napi::Value XmlDocument::ToString(const Napi::CallbackInfo& info) {
       encodingStr = encodingOpt.As<Napi::String>().Utf8Value();
       encoding = encodingStr.c_str();
     }
-
-    Napi::Value typeVal = obj.Get("type");
-    if (typeVal.IsString()) {
-      std::string typeStr = typeVal.As<Napi::String>().Utf8Value();
-      if (typeStr == "XML" || typeStr == "xml") {
-        options |= XML_SAVE_AS_XML; // force XML serialization on HTML doc
-      } else if (typeStr == "HTML" || typeStr == "html") {
-        options |= XML_SAVE_AS_HTML; // force HTML serialization on XML doc
-        // if the document is XML and we want formatted HTML output
-        // we must use the XHTML serializer because the default HTML
-        // serializer only formats node->type = HTML_NODE and not XML_NODEs
-        if ((options & XML_SAVE_FORMAT) && (options & XML_SAVE_XHTML) == false) {
-          options |= XML_SAVE_XHTML;
-        }
-      } else if (typeStr == "XHTML" || typeStr == "xhtml") {
-        options |= XML_SAVE_XHTML; // force XHTML serialization
-      }
+    if (env.IsExceptionPending()) {
+      return env.Null();
     }
   } else if (info.Length() == 0 || info[0].IsUndefined() ||
              info[0].ToBoolean().Value()) {
@@ -274,6 +264,11 @@ Napi::Object XmlDocument::New(Napi::Env env, xmlDoc *doc) {
   }
 
   Napi::Object obj = constructor(env).New({});
+  // Nothing can be constructed while a worker is being terminated.
+  if (obj.IsEmpty()) {
+    xmlFreeDoc(doc);
+    return obj;
+  }
 
   XmlDocument *document = Napi::ObjectWrap<XmlDocument>::Unwrap(obj);
 
@@ -446,193 +441,159 @@ xmlParserOption getParserOptions(Napi::Object props, bool html) {
   return (xmlParserOption)ret;
 }
 
+// Everything FromHtml() and FromXml() take from their JS arguments.
+struct ParseInput {
+  // Set for a string source; `data` points into it.
+  std::string text;
+  const char *data = nullptr;
+  int length = 0;
+
+  std::string base_url_str, encoding_str;
+  // NULL if not given. Without an encoding libxml2 detects it.
+  const char *base_url = NULL;
+  const char *encoding = NULL;
+
+  int options = 0;
+  uint32_t max_errors = 0;
+};
+
+// Returns false with a JS exception pending if the arguments are not usable.
+// Reading options can run JS (getters), which may parse something else, so
+// this must finish before libxml2's process-wide error handler is set.
+static bool ReadParseInput(const Napi::CallbackInfo &info, bool html,
+                           ParseInput &out) {
+  Napi::Env env = info.Env();
+
+  // Non-object options (including primitives) have always been ignored.
+  Napi::Object options = info[1].IsObject() ? info[1].As<Napi::Object>()
+                                            : Napi::Object::New(env);
+  if (!info[0].IsString() && !info[0].IsTypedArray() &&
+      !info[0].IsDataView()) {
+    Napi::TypeError::New(env, "source must be a string or Buffer")
+        .ThrowAsJavaScriptException();
+    return false;
+  }
+
+  if (!GetMaxErrors(env, options, out.max_errors)) {
+    return false;
+  }
+  Napi::Value base_url = options.Get("baseUrl");
+  if (base_url.IsString()) {
+    out.base_url_str = base_url.As<Napi::String>().Utf8Value();
+    out.base_url = out.base_url_str.c_str();
+  }
+  Napi::Value encoding = options.Get("encoding");
+  if (encoding.IsString()) {
+    out.encoding_str = encoding.As<Napi::String>().Utf8Value();
+    out.encoding = out.encoding_str.c_str();
+  }
+  out.options = getParserOptions(options, html);
+  if (html && getParserOption(options, "excludeImpliedElements", 1)) {
+    out.options |= HTML_PARSE_NOIMPLIED | HTML_PARSE_NODEFDTD;
+  }
+  if (env.IsExceptionPending()) {
+    return false;
+  }
+
+  // Last, because a getter could have detached or resized the buffer.
+  size_t length = 0;
+  if (info[0].IsString()) {
+    out.text = info[0].As<Napi::String>().Utf8Value();
+    out.data = out.text.c_str();
+    length = out.text.length();
+  } else {
+    GetSourceBytes(info[0], out.data, length);
+  }
+  if (length > INT_MAX) {
+    Napi::RangeError::New(env, "source must be smaller than 2 GiB")
+        .ThrowAsJavaScriptException();
+    return false;
+  }
+  out.length = static_cast<int>(length);
+  return true;
+}
+
+// Throw libxml2's last error, or `fallback` if it did not report one.
+static Napi::Value ThrowLastError(Napi::Env env, const char *fallback) {
+  if (xmlError *error = xmlGetLastError()) {
+    napi_throw(env, XmlSyntaxError::BuildSyntaxError(env, error));
+  } else {
+    Napi::Error::New(env, fallback).ThrowAsJavaScriptException();
+  }
+  return env.Null();
+}
+
 Napi::Value XmlDocument::FromHtml(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!info[0].IsString() && !info[0].IsTypedArray() &&
-      !info[0].IsDataView()) {
-    Napi::TypeError::New(env, "source must be a string or Buffer")
-        .ThrowAsJavaScriptException();
-    return env.Null();
-  }
-  // Non-object options (including primitives) have always been ignored.
-  Napi::Object options = info[1].IsObject() ? info[1].As<Napi::Object>()
-                                            : Napi::Object::New(env);
-  Napi::Value baseUrlOpt = options.Get("baseUrl");
-  Napi::Value encodingOpt = options.Get("encoding");
-  Napi::Value excludeImpliedElementsOpt = options.Get("excludeImpliedElements");
-
-  // the base URL that will be used for this HTML parsed document
-  std::string baseUrlStr;
-  const char *baseUrl = NULL;
-  if (baseUrlOpt.IsString()) {
-    baseUrlStr = baseUrlOpt.As<Napi::String>().Utf8Value();
-    baseUrl = baseUrlStr.c_str();
-  }
-
-  // the encoding to be used for this document
-  // (leave NULL for libxml to autodetect)
-  std::string encodingStr;
-  const char *encoding = NULL;
-  if (encodingOpt.IsString()) {
-    encodingStr = encodingOpt.As<Napi::String>().Utf8Value();
-    encoding = encodingStr.c_str();
-  }
-
-  uint32_t max_errors;
-  if (!GetMaxErrors(env, options, max_errors)) {
+  ParseInput input;
+  if (!ReadParseInput(info, true, input)) {
     return env.Null();
   }
 
   Napi::Array errors = Napi::Array::New(env);
-  XmlSyntaxErrorContext errCtx = { env, &errors, max_errors, 0 };
+  XmlSyntaxErrorContext errCtx = { env, &errors, input.max_errors, 0 };
 
   xmlResetLastError();
   xmlSetStructuredErrorFunc(reinterpret_cast<void *>(&errCtx),
                             XmlSyntaxError::PushToArray);
-
-  int opts = (int)getParserOptions(options, true);
-  if (!excludeImpliedElementsOpt.IsUndefined() &&
-      excludeImpliedElementsOpt.ToBoolean().Value())
-    opts |= HTML_PARSE_NOIMPLIED | HTML_PARSE_NODEFDTD;
-
-  htmlDocPtr doc;
-  if (info[0].IsString()) {
-    std::string str = info[0].As<Napi::String>().Utf8Value();
-    doc = htmlReadMemory(str.c_str(), str.length(), baseUrl, encoding, opts);
-  } else {
-    const char *data = nullptr;
-    size_t length = 0;
-    GetSourceBytes(info[0], data, length);
-    doc = htmlReadMemory(data, static_cast<int>(length), baseUrl, encoding,
-                         opts);
-  }
-
+  htmlDocPtr doc = htmlReadMemory(input.data, input.length, input.base_url,
+                                  input.encoding, input.options);
   xmlSetStructuredErrorFunc(NULL, NULL);
 
   if (!doc) {
-    xmlError *error = xmlGetLastError();
-    if (error) {
-      napi_throw(env, XmlSyntaxError::BuildSyntaxError(env, error));
-      return env.Null();
-    }
-    Napi::Error::New(env, "Could not parse XML string")
-        .ThrowAsJavaScriptException();
-    return env.Null();
+    return ThrowLastError(env, "Could not parse XML string");
   }
 
   Napi::Object doc_handle = XmlDocument::New(env, doc);
-  doc_handle.Set("errors", errors);
-
-  // create the xml document handle to return
+  if (!doc_handle.IsEmpty()) {
+    doc_handle.Set("errors", errors);
+  }
   return doc_handle;
 }
 
-// FIXME: this method is almost identical to FromHtml above.
-// The two should be refactored to use a common function for most
-// of the work
 Napi::Value XmlDocument::FromXml(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!info[0].IsString() && !info[0].IsTypedArray() &&
-      !info[0].IsDataView()) {
-    Napi::TypeError::New(env, "source must be a string or Buffer")
-        .ThrowAsJavaScriptException();
-    return env.Null();
-  }
-
-  // Non-object options (including primitives) have always been ignored.
-  Napi::Object options = info[1].IsObject() ? info[1].As<Napi::Object>()
-                                            : Napi::Object::New(env);
-  uint32_t max_errors;
-  if (!GetMaxErrors(env, options, max_errors)) {
+  ParseInput input;
+  if (!ReadParseInput(info, false, input)) {
     return env.Null();
   }
 
   Napi::Array errors = Napi::Array::New(env);
-  XmlSyntaxErrorContext errCtx = { env, &errors, max_errors, 0 };
+  XmlSyntaxErrorContext errCtx = { env, &errors, input.max_errors, 0 };
 
   xmlResetLastError();
   xmlSetStructuredErrorFunc(reinterpret_cast<void *>(&errCtx),
                             XmlSyntaxError::PushToArray);
-
-  Napi::Value baseUrlOpt = options.Get("baseUrl");
-  Napi::Value encodingOpt = options.Get("encoding");
-
-  // the base URL that will be used for this document
-  std::string baseUrlStr;
-  const char *baseUrl = NULL;
-  if (baseUrlOpt.IsString()) {
-    baseUrlStr = baseUrlOpt.As<Napi::String>().Utf8Value();
-    baseUrl = baseUrlStr.c_str();
-  }
-
-  // the encoding to be used for this document
-  // (leave NULL for libxml to autodetect)
-  std::string encodingStr;
-  const char *encoding = NULL;
-  if (encodingOpt.IsString()) {
-    encodingStr = encodingOpt.As<Napi::String>().Utf8Value();
-    encoding = encodingStr.c_str();
-  }
-
-  int opts = (int)getParserOptions(options, false);
-  xmlDocPtr doc;
-  if (info[0].IsString()) {
-    std::string str = info[0].As<Napi::String>().Utf8Value();
-    doc = xmlReadMemory(str.c_str(), str.length(), baseUrl, "UTF-8", opts);
-  } else {
-    const char *data = nullptr;
-    size_t length = 0;
-    GetSourceBytes(info[0], data, length);
-    doc = xmlReadMemory(data, static_cast<int>(length), baseUrl, encoding,
-                        opts);
-  }
-
+  // A JS string was converted to UTF-8, whatever its XML declaration says.
+  xmlDocPtr doc = xmlReadMemory(input.data, input.length, input.base_url,
+                                info[0].IsString() ? "UTF-8" : input.encoding,
+                                input.options);
+  const bool included = (doc == NULL) ||
+                        !(input.options & XML_PARSE_XINCLUDE) ||
+                        (xmlXIncludeProcessFlags(doc, input.options) >= 0);
   xmlSetStructuredErrorFunc(NULL, NULL);
 
   if (!doc) {
-    xmlError *error = xmlGetLastError();
-    if (error) {
-      napi_throw(env, XmlSyntaxError::BuildSyntaxError(env, error));
-      return env.Null();
-    }
-    Napi::Error::New(env, "Could not parse XML string")
-        .ThrowAsJavaScriptException();
-    return env.Null();
+    return ThrowLastError(env, "Could not parse XML string");
   }
-
-  if (opts & XML_PARSE_XINCLUDE) {
-    xmlSetStructuredErrorFunc(reinterpret_cast<void *>(&errCtx),
-                              XmlSyntaxError::PushToArray);
-    int ret = xmlXIncludeProcessFlags(doc, opts);
-    xmlSetStructuredErrorFunc(NULL, NULL);
-
-    if (ret < 0) {
-      xmlError *error = xmlGetLastError();
-      if (error) {
-        napi_throw(env, XmlSyntaxError::BuildSyntaxError(env, error));
-        xmlFreeDoc(doc);
-        return env.Null();
-      }
-      xmlFreeDoc(doc);
-      Napi::Error::New(env, "Could not perform XInclude substitution")
-          .ThrowAsJavaScriptException();
-      return env.Null();
-    }
+  if (!included) {
+    xmlFreeDoc(doc);
+    return ThrowLastError(env, "Could not perform XInclude substitution");
   }
 
   Napi::Object doc_handle = XmlDocument::New(env, doc);
+  if (doc_handle.IsEmpty()) {
+    return doc_handle;
+  }
   doc_handle.Set("errors", errors);
 
-  xmlNode *root_node = xmlDocGetRootElement(doc);
-  if (root_node == NULL) {
+  if (xmlDocGetRootElement(doc) == NULL) {
     Napi::Error::New(env, "parsed document has no root element")
         .ThrowAsJavaScriptException();
     return env.Null();
   }
-
-  // create the xml document handle to return
   return doc_handle;
 }
 
@@ -643,8 +604,8 @@ Napi::Value XmlDocument::Validate(const Napi::CallbackInfo& info) {
     Napi::Error::New(env, "Must pass xsd").ThrowAsJavaScriptException();
     return env.Null();
   }
-  if (!info[0].IsObject() ||
-      !info[0].As<Napi::Object>().InstanceOf(constructor(env).Value())) {
+  XmlDocument *documentSchema = UnwrapArg<XmlDocument>(info[0]);
+  if (documentSchema == nullptr) {
     Napi::Error::New(env, "Must pass XmlDocument").ThrowAsJavaScriptException();
     return env.Null();
   }
@@ -660,9 +621,6 @@ Napi::Value XmlDocument::Validate(const Napi::CallbackInfo& info) {
   xmlResetLastError();
   xmlSetStructuredErrorFunc(reinterpret_cast<void *>(&errCtx),
                             XmlSyntaxError::PushToArray);
-
-  XmlDocument *documentSchema =
-      Napi::ObjectWrap<XmlDocument>::Unwrap(info[0].As<Napi::Object>());
 
   // Every exit must restore the global error handler (it points at the
   // stack-local errCtx) and free whatever was created.
@@ -705,8 +663,8 @@ Napi::Value XmlDocument::RngValidate(const Napi::CallbackInfo& info) {
     Napi::Error::New(env, "Must pass xsd").ThrowAsJavaScriptException();
     return env.Null();
   }
-  if (!info[0].IsObject() ||
-      !info[0].As<Napi::Object>().InstanceOf(constructor(env).Value())) {
+  XmlDocument *documentSchema = UnwrapArg<XmlDocument>(info[0]);
+  if (documentSchema == nullptr) {
     Napi::Error::New(env, "Must pass XmlDocument").ThrowAsJavaScriptException();
     return env.Null();
   }
@@ -722,9 +680,6 @@ Napi::Value XmlDocument::RngValidate(const Napi::CallbackInfo& info) {
   xmlResetLastError();
   xmlSetStructuredErrorFunc(reinterpret_cast<void *>(&errCtx),
                             XmlSyntaxError::PushToArray);
-
-  XmlDocument *documentSchema =
-      Napi::ObjectWrap<XmlDocument>::Unwrap(info[0].As<Napi::Object>());
 
   // Every exit must restore the global error handler (it points at the
   // stack-local errCtx) and free whatever was created.
@@ -767,8 +722,8 @@ Napi::Value XmlDocument::SchematronValidate(const Napi::CallbackInfo& info) {
     Napi::Error::New(env, "Must pass schema").ThrowAsJavaScriptException();
     return env.Null();
   }
-  if (!info[0].IsObject() ||
-      !info[0].As<Napi::Object>().InstanceOf(constructor(env).Value())) {
+  XmlDocument *documentSchema = UnwrapArg<XmlDocument>(info[0]);
+  if (documentSchema == nullptr) {
     Napi::Error::New(env, "Must pass XmlDocument").ThrowAsJavaScriptException();
     return env.Null();
   }
@@ -780,9 +735,6 @@ Napi::Value XmlDocument::SchematronValidate(const Napi::CallbackInfo& info) {
 
   Napi::Array errors = Napi::Array::New(env);
   XmlSyntaxErrorContext errCtx = { env, &errors, max_errors, 0 };
-
-  XmlDocument *documentSchema =
-      Napi::ObjectWrap<XmlDocument>::Unwrap(info[0].As<Napi::Object>());
 
   xmlSchematronParserCtxtPtr parser_ctxt =
       xmlSchematronNewDocParserCtxt(documentSchema->xml_obj);
@@ -830,6 +782,8 @@ XmlDocument::XmlDocument(const Napi::CallbackInfo& info)
     : Napi::ObjectWrap<XmlDocument>(info) {
   NAPI_CONSTRUCTOR_CHECK(XmlDocument)
 
+  LiveObjects<XmlDocument>()[this] = this;
+
   std::string versionStr =
       (info.Length() > 0 && info[0].IsString())
           ? info[0].As<Napi::String>().Utf8Value()
@@ -847,7 +801,14 @@ XmlDocument::XmlDocument(const Napi::CallbackInfo& info)
 }
 
 XmlDocument::~XmlDocument() {
+  LiveObjects<XmlDocument>().erase(this);
+  if (xml_obj == nullptr) {
+    return; // the constructor threw
+  }
   xml_obj->_private = NULL;
+  for (xmlDtd *dtd : retired_dtds) {
+    xmlFreeDtd(dtd);
+  }
   xmlFreeDoc(xml_obj);
 }
 

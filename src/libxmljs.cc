@@ -1,5 +1,7 @@
 // Copyright 2009, Squish Tech, LLC.
 
+#include <cstdlib>
+
 #include <napi.h>
 
 #include <libxml/xmlmemory.h>
@@ -17,9 +19,6 @@ namespace libxmljs {
 // v8 doesn't cleanup its resources
 LibXMLJS LibXMLJS::instance;
 
-// track how much memory libxml2 is using
-int xml_memory_used = 0;
-
 // How often we report memory usage changes back to the JS engine.
 const int nan_adjust_external_memory_threshold = 1024 * 1024;
 
@@ -33,15 +32,22 @@ int nodeCount = 0;
 // called on the env's own thread. Cleared by the env's cleanup hook.
 static thread_local napi_env global_env = nullptr;
 
-void adjustExternalMemory() {
-  const int diff = xmlMemUsed() - xml_memory_used;
+// What global_env was last told. libxml2's total covers every thread, so each
+// env tracks its own report: V8 aborts if an isolate's total goes negative.
+static thread_local int64_t env_reported = 0;
 
-  if (abs(diff) > nan_adjust_external_memory_threshold) {
-    xml_memory_used += diff;
-    if (global_env != nullptr) {
-      int64_t adjusted_value = 0;
-      napi_adjust_external_memory(global_env, static_cast<int64_t>(diff),
-                                  &adjusted_value);
+void adjustExternalMemory() {
+  if (global_env == nullptr) {
+    return;
+  }
+  // The counter is an int; unsigned keeps it right from 2 to 4 GB.
+  const int64_t change =
+      static_cast<int64_t>(static_cast<uint32_t>(xmlMemUsed())) - env_reported;
+  if (std::abs(change) > nan_adjust_external_memory_threshold) {
+    int64_t adjusted_value = 0;
+    if (napi_adjust_external_memory(global_env, change, &adjusted_value) ==
+        napi_ok) {
+      env_reported += change;
     }
   }
 }
@@ -64,15 +70,6 @@ void *xmlMemMallocWrap(size_t size) {
 // the GC relies on this information
 void xmlMemFreeWrap(void *p) {
   xmlMemFree(p);
-
-  // if the JS engine is no longer running, don't try to adjust memory.
-  // this happens when the VM is shutting down and cleanup routines for
-  // libxml2 are called (freeing memory) but the engine is already offline.
-  // trying to adjust after shutdown will result in a fatal error.
-  if (global_env == nullptr) {
-    return;
-  }
-
   adjustExternalMemory();
 }
 
@@ -106,9 +103,7 @@ char *xmlMemoryStrdupWrap(const char *str) {
 void deregisterNsList(xmlNs *ns) {
   while (ns != NULL) {
     if (ns->_private != NULL) {
-      XmlNamespace *wrapper = static_cast<XmlNamespace *>(ns->_private);
-      wrapper->xml_obj = NULL;
-      ns->_private = NULL;
+      static_cast<XmlNamespace *>(ns->_private)->keep_copy();
     }
     ns = ns->next;
   }
@@ -171,9 +166,6 @@ LibXMLJS::LibXMLJS() {
 
   // initialize libxml
   LIBXML_TEST_VERSION;
-
-  // initial memory usage
-  xml_memory_used = xmlMemUsed();
 }
 
 LibXMLJS::~LibXMLJS() { xmlCleanupParser(); }
@@ -232,6 +224,7 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
   // Store the env for use in memory wrapper callbacks.
   // Cleared during module teardown via the cleanup hook below.
   global_env = env;
+  env_reported = 0;
 
   // Register a cleanup hook so that global_env is nulled out before the
   // env is torn down, preventing post-shutdown calls to napi_adjust_external_memory.

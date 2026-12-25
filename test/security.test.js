@@ -1,40 +1,6 @@
-const { spawnSync } = require('node:child_process');
-const path = require('node:path');
+const { run, expectClean } = require('./child');
 
 // Regression tests for inputs that used to abort or crash the process.
-// Each case runs in its own child process so a regression shows up as a
-// failed assertion instead of taking down the test worker.
-const root = path.resolve(__dirname, '..');
-
-function run(body) {
-  const script = `
-    const libxml = require(${JSON.stringify(path.join(root, 'index.js'))});
-    const out = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
-    const throws = (fn) => {
-      try { fn(); return null; } catch (e) { return e.constructor.name; }
-    };
-    ${body}
-  `;
-  const res = spawnSync(process.execPath, ['--expose-gc', '-e', script], {
-    encoding: 'utf8',
-    timeout: 60000,
-  });
-  const lines = res.stdout.trim().split('\n').filter(Boolean);
-  return {
-    status: res.status,
-    signal: res.signal,
-    stderr: res.stderr,
-    values: lines.map((l) => JSON.parse(l)),
-  };
-}
-
-// libxml2 may print diagnostics to stderr; only the exit matters here.
-function expectClean(res) {
-  expect({ status: res.status, signal: res.signal }, res.stderr).toEqual({
-    status: 0,
-    signal: null,
-  });
-}
 
 const ENTITY_DOC = `<?xml version="1.0"?>
 <!DOCTYPE note [
@@ -232,7 +198,6 @@ describe('security regressions', () => {
   it('the main thread keeps working after worker threads exit', () => {
     const res = run(`
       const { Worker } = require('node:worker_threads');
-      const entry = ${JSON.stringify(path.join(root, 'index.js'))};
       const runWorker = () => new Promise((resolve, reject) => {
         const w = new Worker(
           'const l = require(' + JSON.stringify(entry) + ');' +

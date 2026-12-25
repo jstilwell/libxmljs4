@@ -25,20 +25,6 @@ public:
   Napi::Object Value_() override { return Napi::ObjectWrap<XmlAttribute>::Value(); }
   void Ref_() override { Napi::ObjectWrap<XmlAttribute>::Ref(); }
   void Unref_() override { Napi::ObjectWrap<XmlAttribute>::Unref(); }
-  int refs_() override { return 0; }
-
-  // Delegated XmlNode methods
-  Napi::Value Doc(const Napi::CallbackInfo& i) { return Doc_Method(i); }
-  Napi::Value Parent(const Napi::CallbackInfo& i) { return Parent_Method(i); }
-  Napi::Value Namespace(const Napi::CallbackInfo& i) { return Namespace_Method(i); }
-  Napi::Value Namespaces(const Napi::CallbackInfo& i) { return Namespaces_Method(i); }
-  Napi::Value PrevSibling(const Napi::CallbackInfo& i) { return PrevSibling_Method(i); }
-  Napi::Value NextSibling(const Napi::CallbackInfo& i) { return NextSibling_Method(i); }
-  Napi::Value LineNumber(const Napi::CallbackInfo& i) { return LineNumber_Method(i); }
-  Napi::Value Type(const Napi::CallbackInfo& i) { return Type_Method(i); }
-  Napi::Value ToString(const Napi::CallbackInfo& i) { return ToString_Method(i); }
-  Napi::Value Remove(const Napi::CallbackInfo& i) { return Remove_Method(i); }
-  Napi::Value Clone(const Napi::CallbackInfo& i) { return Clone_Method(i); }
 
   // Own methods
   Napi::Value Name(const Napi::CallbackInfo& info);

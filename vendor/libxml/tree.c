@@ -4219,9 +4219,10 @@ xmlCopyPropList(xmlNodePtr target, xmlAttrPtr cur) {
  * namespace info, but don't recurse on children.
  */
 
+/* libxmljs4: copies @node itself, xmlStaticCopyNode() adds the children. */
 static xmlNodePtr
-xmlStaticCopyNode(xmlNodePtr node, xmlDocPtr doc, xmlNodePtr parent,
-                  int extended) {
+xmlStaticCopyNodeSelf(xmlNodePtr node, xmlDocPtr doc, xmlNodePtr parent,
+                      int extended) {
     xmlNodePtr ret;
 
     if (node == NULL) return(NULL);
@@ -4359,9 +4360,6 @@ xmlStaticCopyNode(xmlNodePtr node, xmlDocPtr doc, xmlNodePtr parent,
             ret->children = node->children;
 	}
 	ret->last = ret->children;
-    } else if ((node->children != NULL) && (extended != 2)) {
-        ret->children = xmlStaticCopyNodeList(node->children, doc, ret);
-	UPDATE_LAST_CHILD_AND_PARENT(ret)
     }
 
 out:
@@ -4370,6 +4368,67 @@ out:
         ((__xmlRegisterCallbacks) && (xmlRegisterNodeDefaultValue)))
 	xmlRegisterNodeDefaultValue((xmlNodePtr)ret);
     return(ret);
+}
+
+/* libxmljs4: true if the children of @node are nodes that a copy needs too. */
+static int
+xmlHasOwnChildren(xmlNodePtr node) {
+    return((node->children != NULL) &&
+           ((node->type == XML_ELEMENT_NODE) ||
+            (node->type == XML_DOCUMENT_FRAG_NODE) ||
+            (node->type == XML_XINCLUDE_START) ||
+            (node->type == XML_XINCLUDE_END)));
+}
+
+/*
+ * libxmljs4: loops instead of recursing, because a deep tree would overflow
+ * the stack.
+ */
+static xmlNodePtr
+xmlStaticCopyNode(xmlNodePtr node, xmlDocPtr doc, xmlNodePtr parent,
+                  int extended) {
+    xmlNodePtr ret, cur, copy, last = NULL;
+
+    ret = xmlStaticCopyNodeSelf(node, doc, parent, extended);
+    if ((ret == NULL) || (extended != 1) || (!xmlHasOwnChildren(node)))
+        return(ret);
+
+    parent = ret;
+    cur = node->children;
+    while (cur != NULL) {
+        copy = xmlStaticCopyNodeSelf(cur, doc, parent, 1);
+        if (copy == NULL)
+            break;
+        copy->prev = last;
+        if (last != NULL)
+            last->next = copy;
+        else
+            parent->children = copy;
+        last = copy;
+        if (xmlHasOwnChildren(cur)) {
+            parent = copy;
+            last = NULL;
+            cur = cur->children;
+            continue;
+        }
+        while ((cur->next == NULL) && (parent != ret)) {
+            /* parent->last stays unset until here, so that xmlAddChild()
+             * does not merge adjacent text nodes */
+            parent->last = last;
+            last = parent;
+            parent = parent->parent;
+            cur = cur->parent;
+        }
+        cur = cur->next;
+    }
+    /* parent is ret here, except if a copy failed */
+    while (1) {
+        parent->last = last;
+        if (parent == ret)
+            return(ret);
+        last = parent;
+        parent = parent->parent;
+    }
 }
 
 static xmlNodePtr

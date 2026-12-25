@@ -113,6 +113,15 @@ For #36, Ubuntu's own `CVE-2026-76781.patch` targets a `catalog.c` that lacks
 the CVE-2026-0992 follow-up (#28), so its context does not match this tree.
 The upstream one-line hunk was used instead.
 
+### 3. Changes made for libxmljs4
+
+Not from upstream. Each spot in the source has a comment that starts with
+`libxmljs4:`.
+
+| # | File | Change |
+|---|---|---|
+| L1 | tree.c | `xmlStaticCopyNode` loops instead of recursing, so copying a very deep tree does not overflow the stack. The copies are identical. |
+
 ## Skipped patches
 
 | Patch (Debian trixie unless noted) | Reason |

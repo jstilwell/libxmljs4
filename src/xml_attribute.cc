@@ -1,5 +1,4 @@
 // Copyright 2009, Squish Tech, LLC.
-#include <cassert>
 
 #include "xml_attribute.h"
 #include "xml_document.h"
@@ -7,6 +6,8 @@
 #include "xml_namespace.h"
 
 #include "libxmljs.h"
+
+#include <libxml/valid.h>
 
 namespace libxmljs {
 
@@ -16,7 +17,7 @@ Napi::FunctionReference &XmlAttribute::constructor(Napi::Env env) {
 }
 
 XmlAttribute::XmlAttribute(const Napi::CallbackInfo& info)
-    : Napi::ObjectWrap<XmlAttribute>(info), XmlNode(nullptr) {
+    : Napi::ObjectWrap<XmlAttribute>(info) {
   // Zero-argument form: called from C++ factory. Caller sets xml_obj directly.
   if (info.Length() == 0) return;
 
@@ -33,23 +34,7 @@ Napi::Value XmlAttribute::New(Napi::Env env, xmlAttr *attr) {
     return env.Null();
   }
 
-  if (XmlNode *existing =
-          XmlNode::live_wrapper(reinterpret_cast<xmlNode *>(attr))) {
-    return existing->Value_();
-  }
-
-  Napi::Object obj = constructor(env).New({});
-  XmlAttribute *wrapper = Napi::ObjectWrap<XmlAttribute>::Unwrap(obj);
-  wrapper->xml_obj = reinterpret_cast<xmlNode *>(attr);
-  attr->_private = static_cast<XmlNode *>(wrapper);
-  wrapper->ancestor = nullptr;
-  if (attr->doc && attr->doc->_private) {
-    wrapper->doc = attr->doc;
-    static_cast<XmlDocument *>(attr->doc->_private)->Ref();
-  }
-  wrapper->ref_wrapped_ancestor();
-  wrapper->attach(obj);
-  return obj;
+  return XmlNode::Wrap<XmlAttribute>(env, reinterpret_cast<xmlNode *>(attr));
 }
 
 Napi::Value XmlAttribute::Name(const Napi::CallbackInfo& info) {
@@ -105,6 +90,11 @@ Napi::Value XmlAttribute::get_value(Napi::Env env) {
 void XmlAttribute::set_value(const char *value) {
   xmlAttr *attr = reinterpret_cast<xmlAttr *>(xml_obj);
 
+  // The document's ID table looks attributes up by their current value.
+  const bool is_id = attr->atype == XML_ATTRIBUTE_ID;
+  if (is_id)
+    xmlRemoveID(attr->doc, attr);
+
   if (attr->children)
     xmlFreeNodeList(attr->children);
 
@@ -131,6 +121,9 @@ void XmlAttribute::set_value(const char *value) {
 
     // Free up memory
     xmlFree(buffer);
+
+    if (is_id)
+      xmlAddID(nullptr, attr->doc, (const xmlChar *)value, attr);
   }
 }
 
@@ -152,27 +145,12 @@ Napi::Value XmlAttribute::get_attr_namespace(Napi::Env env) {
 
 // static
 void XmlAttribute::Init(Napi::Env env, Napi::Object exports) {
-  Napi::Function func = DefineClass(env, "Attribute", {
-    // XmlNode base methods
-    InstanceMethod("doc",         &XmlAttribute::Doc),
-    InstanceMethod("parent",      &XmlAttribute::Parent),
-    InstanceMethod("namespace",   &XmlAttribute::GetNamespace),
-    InstanceMethod("namespaces",  &XmlAttribute::Namespaces),
-    InstanceMethod("prevSibling", &XmlAttribute::PrevSibling),
-    InstanceMethod("nextSibling", &XmlAttribute::NextSibling),
-    InstanceMethod("line",        &XmlAttribute::LineNumber),
-    InstanceMethod("type",        &XmlAttribute::Type),
-    InstanceMethod("remove",      &XmlAttribute::Remove),
-    InstanceMethod("clone",       &XmlAttribute::Clone),
-    InstanceMethod("toString",    &XmlAttribute::ToString),
-    // Own methods
-    InstanceMethod("name",  &XmlAttribute::Name),
-    InstanceMethod("value", &XmlAttribute::GetValue),
-    InstanceMethod("node",  &XmlAttribute::Node),
+  XmlNode::Define<XmlAttribute>(env, exports, "Attribute", {
+    InstanceMethod("namespace", &XmlNode::Guarded<&XmlAttribute::GetNamespace>),
+    InstanceMethod("name", &XmlNode::Guarded<&XmlAttribute::Name>),
+    InstanceMethod("value", &XmlNode::Guarded<&XmlAttribute::GetValue>),
+    InstanceMethod("node", &XmlNode::Guarded<&XmlAttribute::Node>),
   });
-
-  constructor(env) = Napi::Persistent(func);
-  exports.Set("Attribute", func);
 }
 
 } // namespace libxmljs

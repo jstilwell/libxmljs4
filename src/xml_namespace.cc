@@ -1,5 +1,6 @@
 // Copyright 2009, Squish Tech, LLC.
 
+#include <cstring>
 #include <string>
 
 #include "xml_document.h"
@@ -19,7 +20,9 @@ Napi::FunctionReference &XmlNamespace::constructor(Napi::Env env) {
 // Also invoked with zero arguments from the C++ factory path (XmlNamespace::New)
 // followed immediately by initFromNative().
 XmlNamespace::XmlNamespace(const Napi::CallbackInfo& info)
-    : Napi::ObjectWrap<XmlNamespace>(info), xml_obj(nullptr), context(nullptr) {
+    : Napi::ObjectWrap<XmlNamespace>(info), xml_obj(nullptr) {
+  LiveObjects<XmlNamespace>()[this] = this;
+
   // Zero-argument form: C++ factory path — caller will call initFromNative().
   if (info.Length() == 0) {
     return;
@@ -33,12 +36,8 @@ XmlNamespace::XmlNamespace(const Napi::CallbackInfo& info)
     return;
   }
 
-  // Unwrap the XmlNode* from the JS node object.
-  // XmlNode::Unwrap reads xml_obj->_private (set by XmlNode::XmlNode())
-  // without requiring knowledge of the concrete subclass type.
-  Napi::Object node_obj = info[0].As<Napi::Object>();
-  XmlNode *node = XmlNode::Unwrap(env, node_obj);
-  if (!node || !node->xml_obj || !has_element_fields(node->xml_obj)) {
+  XmlNode *node = XmlNode::Unwrap(info[0]);
+  if (!node || !has_element_fields(node->xml_obj)) {
     Napi::Error::New(env, "You must provide a valid node object")
         .ThrowAsJavaScriptException();
     return;
@@ -81,37 +80,33 @@ XmlNamespace::XmlNamespace(const Napi::CallbackInfo& info)
 }
 
 XmlNamespace::~XmlNamespace() {
-  // xml_obj may have been nulled by xmlDeregisterNodeCallback when the xmlNs
-  // was freed along with its attached node or document.
-  if ((xml_obj != nullptr) && (xml_obj->_private == this)) {
+  LiveObjects<XmlNamespace>().erase(this);
+  if (xml_obj == nullptr) {
+    return;
+  }
+  if (xml_obj->_private == this) {
+    // Still part of a document, which frees it.
     xml_obj->_private = nullptr;
+  } else {
+    xmlFreeNs(xml_obj);
   }
-
-  // The context pointer is only set if this wrapper incremented the refcount.
-  if (this->context != nullptr) {
-    if (this->context->_private != nullptr) {
-      XmlDocument *doc = static_cast<XmlDocument *>(this->context->_private);
-      doc->Unref();
-    }
-    this->context = nullptr;
-  }
-
-  // We do not free the xmlNs here — it may still be part of a document and
-  // will be freed when the document is freed.
 }
 
 void XmlNamespace::initFromNative(xmlNs *ns) {
   xml_obj = ns;
   xml_obj->_private = this;
+}
 
-  // If a context document is present and wrapped, increment its refcount so
-  // that it stays alive for as long as this namespace wrapper is alive.
-  if ((xml_obj->context != nullptr) && (xml_obj->context->_private != nullptr)) {
-    this->context = xml_obj->context;
-    XmlDocument *doc = static_cast<XmlDocument *>(xml_obj->context->_private);
-    doc->Ref();
-  } else {
-    this->context = nullptr;
+void XmlNamespace::keep_copy() {
+  xmlNs *original = xml_obj;
+  original->_private = nullptr;
+  // Not xmlCopyNamespace(), which refuses the predefined `xml` namespace.
+  xml_obj = static_cast<xmlNs *>(xmlMalloc(sizeof(xmlNs)));
+  if (xml_obj != nullptr) {
+    memset(xml_obj, 0, sizeof(xmlNs));
+    xml_obj->type = XML_LOCAL_NAMESPACE;
+    xml_obj->href = xmlStrdup(original->href);
+    xml_obj->prefix = xmlStrdup(original->prefix);
   }
 }
 
@@ -131,6 +126,10 @@ Napi::Object XmlNamespace::New(Napi::Env env, xmlNs *ns) {
   // Create a new JS wrapper via the zero-argument constructor, then attach
   // the native pointer.
   Napi::Object obj = constructor(env).New({});
+  // Nothing can be constructed while a worker is being terminated.
+  if (obj.IsEmpty()) {
+    return obj;
+  }
   XmlNamespace *wrapper = XmlNamespace::Unwrap(obj);
   wrapper->initFromNative(ns);
   return obj;

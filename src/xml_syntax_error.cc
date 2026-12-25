@@ -74,13 +74,13 @@ void XmlSyntaxError::PushToArray(void *context, xmlError *error) {
   if (ctx->count >= ctx->max_errors) {
     return;
   }
-  ctx->count++;
   Napi::Env env = ctx->env;
-  Napi::Array errors = *(ctx->errors);
-
-  Napi::Value pushVal = errors.Get("push");
-  Napi::Function push = pushVal.As<Napi::Function>();
-  push.Call(errors, {XmlSyntaxError::BuildSyntaxError(env, error)});
+  Napi::HandleScope scope(env);
+  Napi::Value err = BuildSyntaxError(env, error);
+  // Not Napi::Array::Set(), which aborts if the env is being terminated.
+  if (napi_set_element(env, *(ctx->errors), ctx->count, err) == napi_ok) {
+    ctx->count++;
+  }
 }
 
 } // namespace libxmljs

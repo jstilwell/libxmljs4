@@ -5,6 +5,55 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- **Memory-safety fixes in the tree API.** Each of these could crash the
+  process or read freed memory:
+  - a node that left the element declaring its namespace, through `remove()`,
+    `text(value)`, `replace()`, or a move
+  - `doc.root(node)` with a node from another document
+  - an attribute object whose attribute was replaced by `addChild(attr)`
+  - `setDtd()` while entity references still used the old DTD
+  - `find("id(...)")` after an ID attribute was given a new value
+  - a node added inside itself, or next to a node that is not in a document
+  - an object that only looks like a document, node, or namespace, such as
+    `Object.create(Document.prototype)`
+  - an option object with a getter that throws or that parses something else
+- **Cloning or copying a tree about 100,000 levels deep** no longer overflows
+  the stack. Parsing input that deep needs `huge: true`.
+- **Buffers of 2 GiB or more are rejected** with a `RangeError`. Their length
+  used to wrap around.
+
+### Changed
+
+- **`doc.root(node)` copies a node that belongs to another document** and
+  returns the copy, like `addChild()` already did. The original stays where it
+  is.
+- **`addPrevSibling()`, `addNextSibling()`, and `replace()` return the inserted
+  copy** when the node came from another document, as documented. They used to
+  return the original, which is not in the tree.
+- **Impossible moves throw** instead of corrupting the tree: a node inside
+  itself, or an attribute as a sibling or replacement. Methods of a node that
+  no longer exists throw "This node no longer exists".
+
+### Fixed
+
+- **Random "Unknown failure" crashes** when a node was wrapped again shortly
+  after its parent's object was garbage collected.
+- **Worker threads.** A worker that exits after parsing, or that is stopped
+  with `terminate()` while parsing, no longer aborts the whole process.
+- **Missing `xmlns` declarations.** Moving a node out of the scope of its
+  namespace now declares the namespace at its new place. Moves within the
+  scope give the same output as before.
+- **Memory leaks** in `text(value)`, in `replace()` on a node without a parent,
+  and in `clone().namespace()`.
+- **`Namespace` objects keep their `prefix()` and `href()`** after their
+  document is garbage collected.
+- **`node.addNextSibling(node)`, `node.addPrevSibling(node)`, and
+  `node.replace(node)`** do nothing. They used to remove the node.
+
 ## [2.1.0] - 2026-10-11
 
 ### Added
@@ -252,6 +301,7 @@ Initial release of the fork, from
 - **Replaced the `bindings` package**: native addon loading no longer depends
   on it.
 
+[Unreleased]: https://github.com/jstilwell/libxmljs4/compare/v2.1.0...HEAD
 [2.1.0]: https://github.com/jstilwell/libxmljs4/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/jstilwell/libxmljs4/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/jstilwell/libxmljs4/compare/v1.2.0...v2.0.0

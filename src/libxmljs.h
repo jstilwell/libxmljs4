@@ -2,6 +2,8 @@
 #ifndef SRC_LIBXMLJS_H_
 #define SRC_LIBXMLJS_H_
 
+#include <unordered_map>
+
 #include <napi.h>
 
 #define LIBXMLJS_ARGUMENT_TYPE_CHECK(arg, type, err)                           \
@@ -15,21 +17,6 @@
     Napi::TypeError::New(info.Env(),                                           \
                          "Class constructor " #name                            \
                          " cannot be invoked without 'new'")                  \
-        .ThrowAsJavaScriptException();                                         \
-    return;                                                                    \
-  }
-
-#define DOCUMENT_ARG_CHECK                                                     \
-  if (info.Length() == 0 ||                                                    \
-      (info[0].IsNull() || info[0].IsUndefined())) {                           \
-    Napi::Error::New(info.Env(), "document argument required")                 \
-        .ThrowAsJavaScriptException();                                         \
-    return;                                                                    \
-  }                                                                            \
-  Napi::Object doc = info[0].As<Napi::Object>();                               \
-  if (!info[0].InstanceOf(XmlDocument::constructor(info.Env()).Value())) {                 \
-    Napi::Error::New(info.Env(),                                               \
-                     "document argument must be an instance of Document")      \
         .ThrowAsJavaScriptException();                                         \
     return;                                                                    \
   }
@@ -54,6 +41,26 @@ struct InstanceData {
 
 inline InstanceData *GetInstanceData(Napi::Env env) {
   return env.GetInstanceData<InstanceData>();
+}
+
+// This thread's live native objects of class T, by the pointer that
+// napi_unwrap() returns for their JS object.
+template <typename T> std::unordered_map<void *, T *> &LiveObjects() {
+  static thread_local std::unordered_map<void *, T *> objects;
+  return objects;
+}
+
+// The T behind a JS argument, or nullptr if it is not one. `instanceof` does
+// not prove that (Object.create(Document.prototype) passes it), and the
+// pointer may belong to another class or addon, so look it up before use.
+template <typename T> T *UnwrapArg(Napi::Value value) {
+  void *data = nullptr;
+  if (!value.IsObject() ||
+      (napi_unwrap(value.Env(), value, &data) != napi_ok)) {
+    return nullptr;
+  }
+  auto found = LiveObjects<T>().find(data);
+  return (found == LiveObjects<T>().end()) ? nullptr : found->second;
 }
 
 #ifdef LIBXML_DEBUG_ENABLED

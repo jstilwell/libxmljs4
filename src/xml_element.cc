@@ -11,8 +11,6 @@
 
 namespace libxmljs {
 
-static bool sibling_will_merge(xmlNode *cur, xmlNode *elem, bool prev);
-
 // Per-env so each worker thread gets its own constructor reference.
 Napi::FunctionReference &XmlElement::constructor(Napi::Env env) {
   return GetInstanceData(env)->element;
@@ -20,7 +18,7 @@ Napi::FunctionReference &XmlElement::constructor(Napi::Env env) {
 
 // doc, name, content
 XmlElement::XmlElement(const Napi::CallbackInfo& info)
-    : Napi::ObjectWrap<XmlElement>(info), XmlNode(nullptr) {
+    : Napi::ObjectWrap<XmlElement>(info) {
   Napi::Env env = info.Env();
 
   // Called from C++ factory New(env, node) — will be initialized after.
@@ -35,10 +33,7 @@ XmlElement::XmlElement(const Napi::CallbackInfo& info)
     return;
   }
 
-  XmlDocument *document =
-      info[0].As<Napi::Object>().InstanceOf(XmlDocument::constructor(env).Value())
-          ? XmlDocument::Unwrap(info[0].As<Napi::Object>())
-          : nullptr;
+  XmlDocument *document = UnwrapArg<XmlDocument>(info[0]);
   if (!document) {
     Napi::TypeError::New(env, "first argument must be a Document")
         .ThrowAsJavaScriptException();
@@ -64,77 +59,36 @@ XmlElement::XmlElement(const Napi::CallbackInfo& info)
     xmlFree(encodedContent);
   }
 
-  // Initialize the XmlNode base now that we have the xmlNode*.
-  this->xml_obj = elem;
-  elem->_private = static_cast<XmlNode *>(this);
-  this->ancestor = nullptr;
-  if (elem->doc && elem->doc->_private) {
-    this->doc = elem->doc;
-    static_cast<XmlDocument *>(elem->doc->_private)->Ref();
-  }
-  this->ref_wrapped_ancestor();
+  this->bind(this, elem);
 
   // Store the document reference on this JS object to prevent GC.
   info.This().As<Napi::Object>().Set("document", info[0]);
 
-  this->attach(info.This().As<Napi::Object>());
 }
 
 void XmlElement::Init(Napi::Env env, Napi::Object exports) {
-  Napi::Function func = DefineClass(env, "Element", {
-    // XmlNode base methods
-    InstanceMethod("doc",          &XmlElement::Doc),
-    InstanceMethod("parent",       &XmlElement::Parent),
-    InstanceMethod("namespace",    &XmlElement::Namespace),
-    InstanceMethod("namespaces",   &XmlElement::Namespaces),
-    InstanceMethod("prevSibling",  &XmlElement::PrevSibling),
-    InstanceMethod("nextSibling",  &XmlElement::NextSibling),
-    InstanceMethod("line",         &XmlElement::LineNumber),
-    InstanceMethod("type",         &XmlElement::Type),
-    InstanceMethod("remove",       &XmlElement::Remove),
-    InstanceMethod("clone",        &XmlElement::Clone),
-    InstanceMethod("toString",     &XmlElement::ToString),
-    // Own methods
-    InstanceMethod("name",         &XmlElement::Name),
-    InstanceMethod("_attr",        &XmlElement::Attr),
-    InstanceMethod("attrs",        &XmlElement::Attrs),
-    InstanceMethod("find",         &XmlElement::Find),
-    InstanceMethod("text",         &XmlElement::Text),
-    InstanceMethod("path",         &XmlElement::Path),
-    InstanceMethod("child",        &XmlElement::Child),
-    InstanceMethod("childNodes",   &XmlElement::ChildNodes),
-    InstanceMethod("addChild",     &XmlElement::AddChild),
-    InstanceMethod("cdata",        &XmlElement::AddCData),
-    InstanceMethod("nextElement",  &XmlElement::NextElement),
-    InstanceMethod("prevElement",  &XmlElement::PrevElement),
-    InstanceMethod("addPrevSibling", &XmlElement::AddPrevSibling),
-    InstanceMethod("addNextSibling", &XmlElement::AddNextSibling),
-    InstanceMethod("replace",      &XmlElement::Replace),
+  XmlNode::Define<XmlElement>(env, exports, "Element", {
+    InstanceMethod("namespace", &XmlNode::Guarded<&XmlNode::Namespace>),
+    InstanceMethod("name", &XmlNode::Guarded<&XmlElement::Name>),
+    InstanceMethod("_attr", &XmlNode::Guarded<&XmlElement::Attr>),
+    InstanceMethod("attrs", &XmlNode::Guarded<&XmlElement::Attrs>),
+    InstanceMethod("find", &XmlNode::Guarded<&XmlElement::Find>),
+    InstanceMethod("text", &XmlNode::Guarded<&XmlElement::Text>),
+    InstanceMethod("path", &XmlNode::Guarded<&XmlElement::Path>),
+    InstanceMethod("child", &XmlNode::Guarded<&XmlElement::Child>),
+    InstanceMethod("childNodes", &XmlNode::Guarded<&XmlElement::ChildNodes>),
+    InstanceMethod("addChild", &XmlNode::Guarded<&XmlElement::AddChild>),
+    InstanceMethod("cdata", &XmlNode::Guarded<&XmlElement::AddCData>),
+    InstanceMethod("nextElement", &XmlNode::Guarded<&XmlElement::NextElement>),
+    InstanceMethod("prevElement", &XmlNode::Guarded<&XmlElement::PrevElement>),
+    InstanceMethod("addPrevSibling", &XmlNode::Guarded<&XmlNode::AddPrevSibling>),
+    InstanceMethod("addNextSibling", &XmlNode::Guarded<&XmlNode::AddNextSibling>),
+    InstanceMethod("replace", &XmlNode::Guarded<&XmlNode::Replace>),
   });
-  constructor(env) = Napi::Persistent(func);
-  exports.Set("Element", func);
 }
 
 Napi::Object XmlElement::New(Napi::Env env, xmlNode *node) {
-  if (XmlNode *existing = XmlNode::live_wrapper(node)) {
-    return existing->Value_();
-  }
-
-  Napi::Object obj = constructor(env).New({});
-  XmlElement *elem = Napi::ObjectWrap<XmlElement>::Unwrap(obj);
-
-  // Initialize the XmlNode base.
-  elem->xml_obj = node;
-  node->_private = static_cast<XmlNode *>(elem);
-  elem->ancestor = nullptr;
-  if (node->doc && node->doc->_private) {
-    elem->doc = node->doc;
-    static_cast<XmlDocument *>(node->doc->_private)->Ref();
-  }
-  elem->ref_wrapped_ancestor();
-  elem->attach(obj);
-
-  return obj;
+  return XmlNode::Wrap<XmlElement>(env, node);
 }
 
 Napi::Value XmlElement::Name(const Napi::CallbackInfo& info) {
@@ -204,37 +158,36 @@ Napi::Value XmlElement::AddChild(const Napi::CallbackInfo& info) {
         .ThrowAsJavaScriptException();
     return env.Null();
   }
-  if (info.Length() < 1 || !info[0].IsObject()) {
-    Napi::TypeError::New(env, "argument must be an XmlNode")
-        .ThrowAsJavaScriptException();
-    return env.Null();
-  }
-
-  XmlNode *child = XmlNode::Unwrap(env, info[0].As<Napi::Object>());
+  XmlNode *child = XmlNode::Unwrap(info[0]);
   if (!child) {
     Napi::TypeError::New(env, "argument must be an XmlNode")
         .ThrowAsJavaScriptException();
     return env.Null();
   }
-
-  xmlNode *imported_child = import_node(child->xml_obj);
-  if (imported_child == nullptr) {
-    Napi::Error::New(env, "Could not add child. Failed to copy node to new Document.")
+  // libxml2 would half-link an attribute into anything but an element.
+  if ((child->xml_obj->type == XML_ATTRIBUTE_NODE) &&
+      (xml_obj->type != XML_ELEMENT_NODE)) {
+    Napi::Error::New(env, "Cannot add attributes to this node type")
         .ThrowAsJavaScriptException();
     return env.Null();
   }
 
-  bool will_merge = child_will_merge(imported_child);
-  if ((child->xml_obj == imported_child) && will_merge) {
+  xmlNode *node = import_node(env, child->xml_obj);
+  if (node == nullptr) {
+    return env.Null();
+  }
+
+  const bool merges = child_will_merge(node);
+  if (merges && (node == child->xml_obj)) {
     // merged child will be freed, so ensure we operate on a copy
-    imported_child = xmlCopyNode(imported_child, 0);
+    node = xmlCopyNode(node, 0);
   }
 
-  add_child(imported_child);
-
-  if (!will_merge && (imported_child->_private != nullptr)) {
-    static_cast<XmlNode *>(imported_child->_private)->ref_wrapped_ancestor();
+  node = xmlAddChild(xml_obj, node);
+  if (!merges) {
+    reconcile_namespaces(node);
   }
+  child->ref_wrapped_ancestor();
 
   return info.This();
 }
@@ -285,11 +238,15 @@ Napi::Value XmlElement::Find(const Napi::CallbackInfo& info) {
     } else if (info[1].IsObject()) {
       Napi::Object namespaces = info[1].As<Napi::Object>();
       Napi::Array properties = namespaces.GetPropertyNames();
+      if (env.IsExceptionPending()) {
+        return env.Null();
+      }
       for (uint32_t i = 0; i < properties.Length(); i++) {
         Napi::Value prop_name = properties.Get(i);
+        Napi::Value prop_value = namespaces.Get(prop_name);
         std::string prefix, uri;
-        if (!ToUtf8(env, prop_name, prefix) ||
-            !ToUtf8(env, namespaces.Get(prop_name), uri)) {
+        if (env.IsExceptionPending() || !ToUtf8(env, prop_name, prefix) ||
+            !ToUtf8(env, prop_value, uri)) {
           return env.Null();
         }
         ctxt.register_ns((const xmlChar *)prefix.c_str(),
@@ -357,129 +314,6 @@ Napi::Value XmlElement::Path(const Napi::CallbackInfo& info) {
   return get_path(info.Env());
 }
 
-Napi::Value XmlElement::AddPrevSibling(const Napi::CallbackInfo& info) {
-  Napi::Env env = info.Env();
-
-  if (!is_tree_node(xml_obj)) {
-    Napi::Error::New(env, "Cannot add nodes to this node type")
-        .ThrowAsJavaScriptException();
-    return env.Null();
-  }
-  if (info.Length() < 1 || !info[0].IsObject()) {
-    Napi::TypeError::New(env, "argument must be an XmlNode")
-        .ThrowAsJavaScriptException();
-    return env.Null();
-  }
-
-  XmlNode *new_sibling = XmlNode::Unwrap(env, info[0].As<Napi::Object>());
-  if (!new_sibling) {
-    Napi::TypeError::New(env, "argument must be an XmlNode")
-        .ThrowAsJavaScriptException();
-    return env.Null();
-  }
-
-  xmlNode *imported_sibling = import_node(new_sibling->xml_obj);
-  if (imported_sibling == nullptr) {
-    Napi::Error::New(env, "Could not add sibling. Failed to copy node to new Document.")
-        .ThrowAsJavaScriptException();
-    return env.Null();
-  }
-
-  if ((new_sibling->xml_obj == imported_sibling) &&
-      sibling_will_merge(xml_obj, imported_sibling, true)) {
-    // merged sibling will be freed, so ensure we operate on a copy
-    imported_sibling = xmlCopyNode(imported_sibling, 0);
-  }
-
-  add_prev_sibling(imported_sibling);
-
-  if (imported_sibling->_private != nullptr) {
-    static_cast<XmlNode *>(imported_sibling->_private)->ref_wrapped_ancestor();
-  }
-
-  return info[0];
-}
-
-Napi::Value XmlElement::AddNextSibling(const Napi::CallbackInfo& info) {
-  Napi::Env env = info.Env();
-
-  if (!is_tree_node(xml_obj)) {
-    Napi::Error::New(env, "Cannot add nodes to this node type")
-        .ThrowAsJavaScriptException();
-    return env.Null();
-  }
-  if (info.Length() < 1 || !info[0].IsObject()) {
-    Napi::TypeError::New(env, "argument must be an XmlNode")
-        .ThrowAsJavaScriptException();
-    return env.Null();
-  }
-
-  XmlNode *new_sibling = XmlNode::Unwrap(env, info[0].As<Napi::Object>());
-  if (!new_sibling) {
-    Napi::TypeError::New(env, "argument must be an XmlNode")
-        .ThrowAsJavaScriptException();
-    return env.Null();
-  }
-
-  xmlNode *imported_sibling = import_node(new_sibling->xml_obj);
-  if (imported_sibling == nullptr) {
-    Napi::Error::New(env, "Could not add sibling. Failed to copy node to new Document.")
-        .ThrowAsJavaScriptException();
-    return env.Null();
-  }
-
-  if ((new_sibling->xml_obj == imported_sibling) &&
-      sibling_will_merge(xml_obj, imported_sibling, false)) {
-    // merged sibling will be freed, so ensure we operate on a copy
-    imported_sibling = xmlCopyNode(imported_sibling, 0);
-  }
-
-  add_next_sibling(imported_sibling);
-
-  if (imported_sibling->_private != nullptr) {
-    static_cast<XmlNode *>(imported_sibling->_private)->ref_wrapped_ancestor();
-  }
-
-  return info[0];
-}
-
-Napi::Value XmlElement::Replace(const Napi::CallbackInfo& info) {
-  Napi::Env env = info.Env();
-
-  if (!is_tree_node(xml_obj)) {
-    Napi::Error::New(env, "Cannot replace this node type")
-        .ThrowAsJavaScriptException();
-    return env.Null();
-  }
-  if (!info[0].IsString() && !info[0].IsObject()) {
-    Napi::TypeError::New(env, "argument must be a string or XmlNode")
-        .ThrowAsJavaScriptException();
-    return env.Null();
-  }
-
-  if (info[0].IsString()) {
-    std::string content = info[0].As<Napi::String>().Utf8Value();
-    replace_text(content.c_str());
-  } else {
-    XmlNode *new_node = XmlNode::Unwrap(env, info[0].As<Napi::Object>());
-    if (!new_node) {
-      Napi::TypeError::New(env, "argument must be a string or XmlNode")
-          .ThrowAsJavaScriptException();
-      return env.Null();
-    }
-
-    xmlNode *imported_sibling = import_node(new_node->xml_obj);
-    if (imported_sibling == nullptr) {
-      Napi::Error::New(env, "Could not replace. Failed to copy node to new Document.")
-          .ThrowAsJavaScriptException();
-      return env.Null();
-    }
-    replace_element(imported_sibling);
-  }
-
-  return info[0];
-}
-
 // ---------------------------------------------------------------------------
 // Private helper implementations
 // ---------------------------------------------------------------------------
@@ -513,21 +347,6 @@ bool XmlElement::set_attr(Napi::Env env, const char *name, const char *value) {
 bool XmlElement::can_have_children() {
   return has_element_fields(xml_obj) ||
          (xml_obj->type == XML_DOCUMENT_FRAG_NODE);
-}
-
-// libxml2 merges adjacent text nodes when inserting a sibling and frees the
-// inserted node. Mirror its rules so callers can insert a copy instead and
-// keep the caller's JS text node valid.
-static bool sibling_will_merge(xmlNode *cur, xmlNode *elem, bool prev) {
-  if (elem->type != XML_TEXT_NODE) {
-    return false;
-  }
-  if (cur->type == XML_TEXT_NODE) {
-    return true;
-  }
-  xmlNode *neighbour = prev ? cur->prev : cur->next;
-  return (neighbour != nullptr) && (neighbour->type == XML_TEXT_NODE) &&
-         (neighbour->name == cur->name);
 }
 
 Napi::Value XmlElement::get_attrs(Napi::Env env) {
@@ -606,9 +425,13 @@ void XmlElement::unlink_children() {
   while (cur != nullptr) {
     xmlNode *next = cur->next;
     if (cur->_private != nullptr) {
-      static_cast<XmlNode *>(cur->_private)->unref_wrapped_ancestor();
+      static_cast<XmlNode *>(cur->_private)->remove();
+    } else {
+      unlink(cur);
+      if (get_wrapped_descendant(cur) == nullptr) {
+        xmlFreeNode(cur);
+      }
     }
-    xmlUnlinkNode(cur);
     cur = next;
   }
 }
@@ -663,19 +486,6 @@ Napi::Value XmlElement::get_prev_element(Napi::Env env) {
   }
 
   return env.Null();
-}
-
-void XmlElement::replace_element(xmlNode *element) {
-  xmlReplaceNode(xml_obj, element);
-  if (element->_private != nullptr) {
-    XmlNode *node = static_cast<XmlNode *>(element->_private);
-    node->ref_wrapped_ancestor();
-  }
-}
-
-void XmlElement::replace_text(const char *content) {
-  xmlNodePtr txt = xmlNewDocText(xml_obj->doc, (const xmlChar *)content);
-  xmlReplaceNode(xml_obj, txt);
 }
 
 bool XmlElement::child_will_merge(xmlNode *child) {
