@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - an object that only looks like a document, node, or namespace, such as
     `Object.create(Document.prototype)`
   - an option object with a getter that throws or that parses something else
+- **SAX parsers read freed memory** when a listener threw, or when a parse
+  error had no `error` listener.
 - **Cloning or copying a tree about 100,000 levels deep** no longer overflows
   the stack. Parsing input that deep needs `huge: true`.
 - **Buffers of 2 GiB or more are rejected** with a `RangeError`. Their length
@@ -44,6 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after its parent's object was garbage collected.
 - **Worker threads.** A worker that exits after parsing, or that is stopped
   with `terminate()` while parsing, no longer aborts the whole process.
+- **SAX parsing no longer holds on to every event** until the parse call
+  returns. A 14 MB document took about 480 MB of extra memory, and now takes
+  about 50 MB.
 - **Missing `xmlns` declarations.** Moving a node out of the scope of its
   namespace now declares the namespace at its new place. Moves within the
   scope give the same output as before.

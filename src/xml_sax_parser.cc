@@ -126,10 +126,15 @@ void SaxParserBase::Callback(const char *what, int argc, Napi::Value argv[]) {
   // parse call returns, instead of calling into JS with it pending.
   if (env.IsExceptionPending()) {
     if (context_ != nullptr) {
-      xmlStopParser(context_);
+      // Not xmlStopParser(): it swaps the input buffer, and libxml2 may be in
+      // the middle of a token when it reports an error.
+      context_->disableSAX = 1;
+      context_->instate = XML_PARSER_EOF;
     }
     return;
   }
+
+  Napi::HandleScope scope(env);
 
   Napi::Object self = SelfObject();
 
@@ -180,6 +185,9 @@ void SaxParserBase::push(const char *str, unsigned int size, bool terminate) {
     return;
   }
   xmlParseChunk(context_, str, static_cast<int>(size), terminate ? 1 : 0);
+  if (env_->IsExceptionPending()) {
+    xmlStopParser(context_); // later chunks are ignored
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -216,6 +224,8 @@ void SaxParserBase::start_element_ns(void *context,
     return;
   }
   Napi::Env env = *parser->env_;
+  // libxml2 calls this once per event, from a single native call.
+  Napi::HandleScope scope(env);
 
   const int argc = 5;
   Napi::Value argv[argc];
@@ -284,6 +294,7 @@ void SaxParserBase::end_element_ns(void *context,
     return;
   }
   Napi::Env env = *parser->env_;
+  Napi::HandleScope scope(env);
 
   Napi::Value argv[3];
   argv[0] = Napi::String::New(env, (const char *)localname);
@@ -301,6 +312,7 @@ void SaxParserBase::characters(void *context, const xmlChar *ch, int len) {
     return;
   }
   Napi::Env env = *parser->env_;
+  Napi::HandleScope scope(env);
 
   Napi::Value argv[1] = {Napi::String::New(env, (const char *)ch, len)};
   parser->Callback("characters", 1, argv);
@@ -312,6 +324,7 @@ void SaxParserBase::comment(void *context, const xmlChar *value) {
     return;
   }
   Napi::Env env = *parser->env_;
+  Napi::HandleScope scope(env);
 
   Napi::Value argv[1] = {Napi::String::New(env, (const char *)value)};
   parser->Callback("comment", 1, argv);
@@ -323,6 +336,7 @@ void SaxParserBase::cdata_block(void *context, const xmlChar *value, int len) {
     return;
   }
   Napi::Env env = *parser->env_;
+  Napi::HandleScope scope(env);
 
   Napi::Value argv[1] = {Napi::String::New(env, (const char *)value, len)};
   parser->Callback("cdata", 1, argv);
@@ -334,6 +348,7 @@ void SaxParserBase::warning(void *context, const char *msg, ...) {
     return;
   }
   Napi::Env env = *parser->env_;
+  Napi::HandleScope scope(env);
 
   char *message = nullptr;
   va_list args;
@@ -352,6 +367,7 @@ void SaxParserBase::error(void *context, const char *msg, ...) {
     return;
   }
   Napi::Env env = *parser->env_;
+  Napi::HandleScope scope(env);
 
   char *message = nullptr;
   va_list args;

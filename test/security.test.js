@@ -258,6 +258,66 @@ describe('security regressions', () => {
     expect(res.values).toEqual([[false, false, false], true]);
   });
 
+  it('SAX parsers stop cleanly when a listener throws', () => {
+    // The old code read freed input here, which only shows under ASan.
+    const res = run(`
+      const src = '<r>' + '<a b="c">t</a>'.repeat(1000) + '<c\\0o\\0d\\0/>';
+      const events = [];
+      const thrower = (at) => ({
+        startElementNS(name) {
+          events.push(name);
+          if (events.length === at) throw new RangeError('stop');
+        },
+        error() {},
+      });
+      out(throws(() => new libxml.SaxParser(thrower(5)).parseString(src)));
+      out(events.length);
+      events.length = 0;
+      const push = new libxml.SaxPushParser(thrower(5));
+      out(throws(() => push.push(src.slice(0, 5000))));
+      // A stopped push parser ignores the rest.
+      out(throws(() => push.push(src.slice(5000), true)));
+      out(events.length);
+      // Without an "error" listener, the first error is thrown.
+      for (let pad = 0; pad < 600; pad += 7) {
+        const bad = '<r>' + ' '.repeat(pad) + '<c\\0o\\0d\\0/>';
+        if (!throws(() => new libxml.SaxParser().parseString(bad))) out(pad);
+      }
+      out('done');
+    `);
+    expectClean(res);
+    expect(res.values).toEqual([
+      'RangeError',
+      5,
+      'RangeError',
+      null,
+      5,
+      'done',
+    ]);
+  });
+
+  it('SAX events are collected while parsing goes on', () => {
+    const res = run(`
+      let seen = 0, held;
+      const parser = new libxml.SaxParser({
+        startElementNS() { seen++; },
+        endElementNS(name) {
+          if (name !== 'last') return;
+          gc();
+          held = process.memoryUsage().heapUsed - before;
+        },
+      });
+      const src = '<r>' + '<a b="c">t</a>'.repeat(100000) + '<last/></r>';
+      gc();
+      const before = process.memoryUsage().heapUsed;
+      parser.parseString(src);
+      out(seen);
+      out(held < 5e6);
+    `);
+    expectClean(res);
+    expect(res.values).toEqual([100002, true]);
+  });
+
   it('SAX parsers reject re-entrant calls and handle empty input', () => {
     const res = run(`
       const p = new libxml.SaxParser();
