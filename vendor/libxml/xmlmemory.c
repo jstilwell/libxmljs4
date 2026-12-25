@@ -49,9 +49,9 @@
 #include <libxml/threads.h>
 
 static int xmlMemInitialized = 0;
-static unsigned long  debugMemSize = 0;
+static size_t debugMemSize = 0;
 static unsigned long  debugMemBlocks = 0;
-static unsigned long  debugMaxMemSize = 0;
+static size_t debugMaxMemSize = 0;
 static xmlMutexPtr xmlMemMutex = NULL;
 
 void xmlMallocBreakpoint(void);
@@ -592,6 +592,18 @@ xmlMemUsed(void) {
 }
 
 /**
+ * xmlMemUsedSize:
+ *
+ * libxmljs4: xmlMemUsed() returns an int, which overflows at 2 GB.
+ *
+ * Returns the amount of memory currently allocated
+ */
+size_t
+xmlMemUsedSize(void) {
+    return(debugMemSize);
+}
+
+/**
  * xmlMemBlocks:
  *
  * Provides the number of memory areas currently allocated
@@ -702,7 +714,8 @@ xmlMemDisplayLast(FILE *fp, long nbBytes)
 
 #ifdef MEM_LIST
     fprintf(fp,"   Last %li MEMORY ALLOCATED : %lu, MAX was %lu\n",
-            nbBytes, debugMemSize, debugMaxMemSize);
+            nbBytes, (unsigned long) debugMemSize,
+            (unsigned long) debugMaxMemSize);
     fprintf(fp,"BLOCK  NUMBER   SIZE  TYPE\n");
     idx = 0;
     xmlMutexLock(xmlMemMutex);
@@ -783,7 +796,8 @@ xmlMemDisplay(FILE *fp)
 
 
     fprintf(fp,"      MEMORY ALLOCATED : %lu, MAX was %lu\n",
-            debugMemSize, debugMaxMemSize);
+            (unsigned long) debugMemSize,
+            (unsigned long) debugMaxMemSize);
     fprintf(fp,"BLOCK  NUMBER   SIZE  TYPE\n");
     idx = 0;
     xmlMutexLock(xmlMemMutex);
@@ -891,7 +905,8 @@ xmlMemShow(FILE *fp, int nr ATTRIBUTE_UNUSED)
 
     if (fp != NULL)
 	fprintf(fp,"      MEMORY ALLOCATED : %lu, MAX was %lu\n",
-		debugMemSize, debugMaxMemSize);
+		(unsigned long) debugMemSize,
+            (unsigned long) debugMaxMemSize);
 #ifdef MEM_LIST
     xmlMutexLock(xmlMemMutex);
     if (nr > 0) {

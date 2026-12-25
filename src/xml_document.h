@@ -2,6 +2,8 @@
 #ifndef SRC_XML_DOCUMENT_H_
 #define SRC_XML_DOCUMENT_H_
 
+#include <vector>
+
 #include <libxml/tree.h>
 
 #include "libxmljs.h"
@@ -13,10 +15,14 @@ public:
   static Napi::FunctionReference &constructor(Napi::Env env);
 
   // TODO make private with accessor
-  xmlDoc *xml_obj;
+  xmlDoc *xml_obj = nullptr;
 
   XmlDocument(const Napi::CallbackInfo& info);
   virtual ~XmlDocument();
+
+  // See XmlNode
+  bool is_collected() { return Value().IsEmpty(); }
+  void release();
 
   // setup the document handle bindings and internal constructor
   static void Init(Napi::Env env, Napi::Object exports);
@@ -42,6 +48,11 @@ public:
   // Static methods (on exports, not prototype)
   static Napi::Value FromHtml(const Napi::CallbackInfo& info);
   static Napi::Value FromXml(const Napi::CallbackInfo& info);
+
+private:
+  // DTDs that setDtd() replaced. Entity references and wrappers may still
+  // point into them.
+  std::vector<xmlDtd *> retired_dtds;
 };
 
 } // namespace libxmljs

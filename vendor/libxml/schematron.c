@@ -475,7 +475,7 @@ xmlSchematronFreeRules(xmlSchematronRulePtr rules) {
  * @ctxt: the schema parsing context
  * @schema:  a schema structure
  * @node:  the node hosting the pattern
- * @id: the id or name of the pattern
+ * @id: the id or name of the pattern, or NULL
  *
  * Add a pattern to a schematron
  *
@@ -487,7 +487,8 @@ xmlSchematronAddPattern(xmlSchematronParserCtxtPtr ctxt,
 {
     xmlSchematronPatternPtr ret;
 
-    if ((ctxt == NULL) || (schema == NULL) || (node == NULL) || (name == NULL))
+    /* libxmljs4: patterns without a name were skipped, and so never checked */
+    if ((ctxt == NULL) || (schema == NULL) || (node == NULL))
         return(NULL);
 
     ret = (xmlSchematronPatternPtr) xmlMalloc(sizeof(xmlSchematronPattern));

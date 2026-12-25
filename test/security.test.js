@@ -1,40 +1,6 @@
-const { spawnSync } = require('node:child_process');
-const path = require('node:path');
+const { run, expectClean } = require('./child');
 
 // Regression tests for inputs that used to abort or crash the process.
-// Each case runs in its own child process so a regression shows up as a
-// failed assertion instead of taking down the test worker.
-const root = path.resolve(__dirname, '..');
-
-function run(body) {
-  const script = `
-    const libxml = require(${JSON.stringify(path.join(root, 'index.js'))});
-    const out = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
-    const throws = (fn) => {
-      try { fn(); return null; } catch (e) { return e.constructor.name; }
-    };
-    ${body}
-  `;
-  const res = spawnSync(process.execPath, ['--expose-gc', '-e', script], {
-    encoding: 'utf8',
-    timeout: 60000,
-  });
-  const lines = res.stdout.trim().split('\n').filter(Boolean);
-  return {
-    status: res.status,
-    signal: res.signal,
-    stderr: res.stderr,
-    values: lines.map((l) => JSON.parse(l)),
-  };
-}
-
-// libxml2 may print diagnostics to stderr; only the exit matters here.
-function expectClean(res) {
-  expect({ status: res.status, signal: res.signal }, res.stderr).toEqual({
-    status: 0,
-    signal: null,
-  });
-}
 
 const ENTITY_DOC = `<?xml version="1.0"?>
 <!DOCTYPE note [
@@ -72,6 +38,29 @@ describe('security regressions', () => {
       'Error',
       'Error',
       true,
+    ]);
+  });
+
+  it('published inputs for other advisories (CVE-2022-21144, CVE-2024-34391/34392, CVE-2025-25341)', () => {
+    const res = run(`
+      for (const parse of [libxml.parseXml, libxml.parseHtml]) {
+        out(throws(() => parse({ toString: 23 })));
+      }
+      const from = libxml.parseXml(${JSON.stringify(ENTITY_DOC)}).get('//from');
+      const ref = from.childNodes()[0];
+      const decl = ref.childNodes()[0];
+      out(decl.attrs().map((attr) => attr.name()));
+      out(decl.namespaces(true).length + decl.namespaces().length);
+      for (const node of [ref, decl]) out([node.type(), typeof node._ref]);
+    `);
+    expectClean(res);
+    expect(res.values).toEqual([
+      'TypeError',
+      'TypeError',
+      [],
+      0,
+      ['entity_ref', 'undefined'],
+      ['entity_decl', 'undefined'],
     ]);
   });
 
@@ -232,7 +221,6 @@ describe('security regressions', () => {
   it('the main thread keeps working after worker threads exit', () => {
     const res = run(`
       const { Worker } = require('node:worker_threads');
-      const entry = ${JSON.stringify(path.join(root, 'index.js'))};
       const runWorker = () => new Promise((resolve, reject) => {
         const w = new Worker(
           'const l = require(' + JSON.stringify(entry) + ');' +
@@ -291,6 +279,142 @@ describe('security regressions', () => {
     `);
     expectClean(res);
     expect(res.values).toEqual([[false, false, false], true]);
+  });
+
+  it.each([
+    ['a', '<!ENTITY a "&b;"><!ATTLIST x y CDATA "&a;"><!ENTITY b "&a;">'],
+    ['a', '<!ATTLIST x y CDATA "&a;"><!ENTITY a "&b;"><!ENTITY b "&a;">'],
+    ['c', '<!ENTITY a "&b;"><!ENTITY b "&a;"><!ENTITY c "&a;&a;">'],
+  ])('entities that contain themselves do not overflow the stack', (e, dtd) => {
+    // Reading such an attribute used to recurse until the process crashed,
+    // even with the default options.
+    const res = run(`
+      const source = ${JSON.stringify(
+        `<!DOCTYPE d SYSTEM "N" [${dtd}]><d k="&${e};">&${e};</d>`
+      )};
+      for (const options of [
+        {}, { recover: true }, { recover: true, noent: true },
+        { recover: true, dtdattr: true }, { recover: true, sax1: true },
+      ]) {
+        throws(() => {
+          const doc = libxml.parseXml(source, options);
+          for (const node of doc.find('//d | //@*')) {
+            node.text?.();
+            node.value?.();
+            node.toString();
+            node.clone();
+          }
+          doc.find('string(//@k)');
+          doc.find('//d[@k = "x" or . = "y"]');
+          doc.root().attr({ again: '&${e};' });
+          doc.root().attr('again').value();
+        });
+      }
+      out(throws(() => libxml.parseXml(source)));
+    `);
+    expectClean(res);
+    expect(res.values).toEqual(['Error']);
+  });
+
+  it('default attributes cannot use unchecked entities', () => {
+    // The entities are declared after the default value that uses them.
+    const res = run(
+      `
+      const source = (n, refs) => {
+        let dtd = '<!ENTITY e0 "&e1;"><!ATTLIST r k CDATA "&e0;">';
+        for (let i = 1; i < n; i++) {
+          dtd += '<!ENTITY e' + i + ' "' + ('&e' + (i + 1) + ';').repeat(refs) + '">';
+        }
+        return '<!DOCTYPE r SYSTEM "N" [' + dtd + '<!ENTITY e' + n + ' "x">]><r/>';
+      };
+      const value = (src, options) => {
+        try {
+          const doc = libxml.parseXml(src, { dtdattr: true, ...options });
+          return doc.root().attr('k')?.value().length ?? 'none';
+        } catch (e) {
+          return e.message.trim();
+        }
+      };
+      for (const src of [source(100000, 1), source(30, 2), source(9, 2)]) {
+        for (const sax1 of [false, true]) {
+          out(value(src, { sax1 }));
+          out(value(src, { sax1, recover: true }));
+        }
+      }
+    `,
+      { timeout: 6000 }
+    );
+    expectClean(res);
+    const loop = ['Detected an entity reference loop', 'none'];
+    const laughs = [
+      'Maximum entity amplification factor exceeded',
+      'parsed document has no root element',
+    ];
+    expect(res.values).toEqual([
+      ...[...loop, ...loop],
+      ...[...laughs, ...laughs],
+      ...[256, 256, 256, 256],
+    ]);
+  });
+
+  it('SAX parsers stop cleanly when a listener throws', () => {
+    // The old code read freed input here, which only shows under ASan.
+    const res = run(`
+      const src = '<r>' + '<a b="c">t</a>'.repeat(1000) + '<c\\0o\\0d\\0/>';
+      const events = [];
+      const thrower = (at) => ({
+        startElementNS(name) {
+          events.push(name);
+          if (events.length === at) throw new RangeError('stop');
+        },
+        error() {},
+      });
+      out(throws(() => new libxml.SaxParser(thrower(5)).parseString(src)));
+      out(events.length);
+      events.length = 0;
+      const push = new libxml.SaxPushParser(thrower(5));
+      out(throws(() => push.push(src.slice(0, 5000))));
+      // A stopped push parser ignores the rest.
+      out(throws(() => push.push(src.slice(5000), true)));
+      out(events.length);
+      // Without an "error" listener, the first error is thrown.
+      for (let pad = 0; pad < 600; pad += 7) {
+        const bad = '<r>' + ' '.repeat(pad) + '<c\\0o\\0d\\0/>';
+        if (!throws(() => new libxml.SaxParser().parseString(bad))) out(pad);
+      }
+      out('done');
+    `);
+    expectClean(res);
+    expect(res.values).toEqual([
+      'RangeError',
+      5,
+      'RangeError',
+      null,
+      5,
+      'done',
+    ]);
+  });
+
+  it('SAX events are collected while parsing goes on', () => {
+    const res = run(`
+      let seen = 0, held;
+      const parser = new libxml.SaxParser({
+        startElementNS() { seen++; },
+        endElementNS(name) {
+          if (name !== 'last') return;
+          gc();
+          held = process.memoryUsage().heapUsed - before;
+        },
+      });
+      const src = '<r>' + '<a b="c">t</a>'.repeat(100000) + '<last/></r>';
+      gc();
+      const before = process.memoryUsage().heapUsed;
+      parser.parseString(src);
+      out(seen);
+      out(held < 5e6);
+    `);
+    expectClean(res);
+    expect(res.values).toEqual([100002, true]);
   });
 
   it('SAX parsers reject re-entrant calls and handle empty input', () => {

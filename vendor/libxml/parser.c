@@ -1314,6 +1314,47 @@ mem_error:
     return;
 }
 
+static xmlChar *
+xmlStringDecodeEntitiesInt(xmlParserCtxtPtr ctxt, const xmlChar *str, int len,
+                           int what, xmlChar end, xmlChar end2, xmlChar end3,
+                           int check);
+
+/**
+ * xmlCheckDefaultValue:
+ * @payload:  an attribute declaration
+ * @data:  an XML parser context
+ * @name:  unused
+ *
+ * libxmljs4: a default value can refer to entities that are declared after
+ * it, so its entities can only be checked for loops and for amplification
+ * when the DTD is complete. Default attributes are not used if that fails.
+ */
+static void
+xmlCheckDefaultValue(void *payload, void *data,
+                     const xmlChar *name ATTRIBUTE_UNUSED) {
+    const xmlChar *value = ((xmlAttributePtr) payload)->defaultValue;
+    xmlParserCtxtPtr ctxt = (xmlParserCtxtPtr) data;
+    xmlChar *rep;
+
+    if ((value == NULL) || (xmlStrchr(value, '&') == NULL) ||
+        ((ctxt->loadsubset & XML_COMPLETE_ATTRS) == 0))
+        return;
+    rep = xmlStringDecodeEntitiesInt(ctxt, value, xmlStrlen(value),
+                                     XML_SUBSTITUTE_REF, 0, 0, 0, 1);
+    if (rep == NULL)
+        ctxt->loadsubset &= ~XML_COMPLETE_ATTRS;
+    else
+        xmlFree(rep);
+}
+
+static void
+xmlCheckDefaultValues(xmlParserCtxtPtr ctxt, xmlDtdPtr dtd) {
+    if ((dtd != NULL) && (dtd->attributes != NULL) &&
+        (ctxt->replaceEntities == 0))
+        xmlHashScan((xmlHashTablePtr) dtd->attributes, xmlCheckDefaultValue,
+                    ctxt);
+}
+
 /**
  * xmlCleanSpecialAttrCallback:
  *
@@ -1341,6 +1382,11 @@ xmlCleanSpecialAttrCallback(void *payload, void *data,
 static void
 xmlCleanSpecialAttr(xmlParserCtxtPtr ctxt)
 {
+    if (ctxt->myDoc != NULL) {
+        xmlCheckDefaultValues(ctxt, ctxt->myDoc->intSubset);
+        xmlCheckDefaultValues(ctxt, ctxt->myDoc->extSubset);
+    }
+
     if (ctxt->attsSpecial == NULL)
         return;
 
@@ -1557,6 +1603,140 @@ static xmlEntityPtr xmlParseStringEntityRef(xmlParserCtxtPtr ctxt,
                                             const xmlChar ** str);
 
 #ifdef SAX2
+/*
+ * libxmljs4: below this many entries, a plain loop is faster than a hash table.
+ */
+#define XML_MIN_HASHED 32
+
+static unsigned int
+xmlHashPointers(const void *a, const void *b) {
+    unsigned long long h = (size_t) a;
+
+    h = (h ^ (h >> 32)) * 0x9E3779B97F4A7C15ULL;
+    h = (h ^ (h >> 29) ^ (size_t) b) * 0xBF58476D1CE4E5B9ULL;
+    return((unsigned int) (h >> 32));
+}
+
+/**
+ * xmlParserFindNs:
+ * @ctxt: an XML parser context
+ * @prefix: the namespace prefix, from the dictionary of the context
+ *
+ * libxmljs4: many declarations made every lookup slow, so nsTab gets a hash
+ * index once it is large. Entries with the same hash form a chain, newest
+ * first. nsPop() removes entries in reverse order, so each one it removes is
+ * the first of its chain.
+ *
+ * Returns the index in nsTab of the declaration in scope or -1
+ */
+int
+xmlParserFindNs(xmlParserCtxtPtr ctxt, const xmlChar *prefix)
+{
+    int nb = ctxt->nsNr / 2;
+    int i, size;
+    int *heads, *next;
+    unsigned int h;
+
+    if (nb >= XML_MIN_HASHED) {
+        size = ctxt->nsHashSize;
+        if (nb > size) {
+            size = XML_MIN_HASHED;
+            while (size < nb)
+                size *= 2;
+            heads = (int *) xmlRealloc(ctxt->nsHash,
+                                       (size_t) size * 2 * sizeof(int));
+            if (heads == NULL)
+                goto linear;
+            memset(heads, -1, size * sizeof(int));
+            ctxt->nsHash = heads;
+            ctxt->nsHashSize = size;
+            ctxt->nsHashNr = 0;
+        }
+        heads = ctxt->nsHash;
+        next = heads + size;
+        for (i = ctxt->nsHashNr; i < nb; i++) {
+            h = xmlHashPointers(ctxt->nsTab[2 * i], NULL) & (size - 1);
+            next[i] = heads[h];
+            heads[h] = i;
+        }
+        ctxt->nsHashNr = nb;
+
+        i = heads[xmlHashPointers(prefix, NULL) & (size - 1)];
+        while ((i >= 0) && (ctxt->nsTab[2 * i] != prefix))
+            i = next[i];
+        return(i < 0 ? -1 : 2 * i);
+    }
+
+linear:
+    for (i = ctxt->nsNr - 2; i >= 0; i -= 2)
+        if (ctxt->nsTab[i] == prefix)
+            return(i);
+    return(-1);
+}
+
+/**
+ * xmlNewAttrTable:
+ * @nb: the number of attributes it has to hold
+ * @mask: receives the value to pass to xmlFirstAttr()
+ *
+ * Returns a table for xmlFirstAttr(), or NULL if a plain loop is good enough
+ */
+int *
+xmlNewAttrTable(int nb, unsigned int *mask)
+{
+    size_t size = 2 * XML_MIN_HASHED;
+    int *table;
+
+    if (nb < XML_MIN_HASHED)
+        return(NULL);
+    while (size < (size_t) nb * 2)
+        size *= 2;
+    table = (int *) xmlMalloc(size * sizeof(int));
+    if (table != NULL)
+        memset(table, 0, size * sizeof(int));
+    *mask = size - 1;
+    return(table);
+}
+
+/**
+ * xmlFirstAttr:
+ * @table: a table from xmlNewAttrTable() or NULL
+ * @mask: the mask of the table
+ * @atts: the attributes, with strings from one dictionary
+ * @i: the index of an attribute
+ * @column: where to find the second part of the key, 0 if there is none
+ * @step: the size of one attribute
+ *
+ * libxmljs4: finds the first attribute with the same key as attribute @i, and
+ * adds that one to the table if it is new.
+ *
+ * Returns the index of the first attribute with that key, which can be @i
+ */
+int
+xmlFirstAttr(int *table, unsigned int mask, const xmlChar **atts, int i,
+             int column, int step)
+{
+    unsigned int h;
+    int j;
+
+    if (table == NULL) {
+        for (j = 0; j < i; j += step)
+            if ((atts[j] == atts[i]) && (atts[j + column] == atts[i + column]))
+                break;
+        return(j);
+    }
+
+    h = xmlHashPointers(atts[i], atts[i + column]);
+    while ((j = table[h & mask]) != 0) {
+        j--;
+        if ((atts[j] == atts[i]) && (atts[j + column] == atts[i + column]))
+            return(j);
+        h++;
+    }
+    table[h & mask] = i + 1;
+    return(i);
+}
+
 /**
  * nsPush:
  * @ctxt:  an XML parser context
@@ -1572,16 +1752,11 @@ static int
 nsPush(xmlParserCtxtPtr ctxt, const xmlChar *prefix, const xmlChar *URL)
 {
     if (ctxt->options & XML_PARSE_NSCLEAN) {
-        int i;
-	for (i = ctxt->nsNr - 2;i >= 0;i -= 2) {
-	    if (ctxt->nsTab[i] == prefix) {
-		/* in scope */
-	        if (ctxt->nsTab[i + 1] == URL)
-		    return(-2);
-		/* out of scope keep it */
-		break;
-	    }
-	}
+        int i = xmlParserFindNs(ctxt, prefix);
+
+        /* in scope */
+        if ((i >= 0) && (ctxt->nsTab[i + 1] == URL))
+            return(-2);
     }
     if ((ctxt->nsMax == 0) || (ctxt->nsTab == NULL)) {
 	ctxt->nsMax = 10;
@@ -1630,6 +1805,14 @@ nsPop(xmlParserCtxtPtr ctxt, int nr)
     }
     if (ctxt->nsNr <= 0)
         return (0);
+
+    /* libxmljs4: see xmlParserFindNs() */
+    while (ctxt->nsHashNr * 2 > ctxt->nsNr - nr) {
+        i = --ctxt->nsHashNr;
+        ctxt->nsHash[xmlHashPointers(ctxt->nsTab[2 * i], NULL) &
+                     (ctxt->nsHashSize - 1)] =
+            ctxt->nsHash[ctxt->nsHashSize + i];
+    }
 
     for (i = 0;i < nr;i++) {
          ctxt->nsNr--;
@@ -4054,8 +4237,17 @@ xmlParseAttValueComplex(xmlParserCtxtPtr ctxt, int *attlen, int normalize) {
                                     /* check */ 1);
                             --ctxt->depth;
 
-                            ent->checked = ctxt->nbentities - oldnbent + 1;
-                            ent->expandedSize = ctxt->sizeentcopy;
+                            /*
+                             * If we're parsing DTD content, the entity
+                             * might reference other entities which
+                             * weren't defined yet, so the check isn't
+                             * reliable.
+                             */
+                            if (ctxt->inSubset == 0) {
+                                ent->checked =
+                                    ctxt->nbentities - oldnbent + 1;
+                                ent->expandedSize = ctxt->sizeentcopy;
+                            }
 
                             if (rep != NULL) {
                                 xmlFree(rep);
@@ -4494,7 +4686,8 @@ get_more:
 	    if (*in == ']') {
 		if ((in[1] == ']') && (in[2] == '>')) {
 		    xmlFatalErr(ctxt, XML_ERR_MISPLACED_CDATA_END, NULL);
-		    ctxt->input->cur = in + 1;
+		    if (ctxt->instate != XML_PARSER_EOF)
+			ctxt->input->cur = in + 1;
 		    return;
 		}
 		in++;
@@ -5713,6 +5906,34 @@ xmlParseDefaultDecl(xmlParserCtxtPtr ctxt, xmlChar **value) {
 }
 
 /**
+ * xmlIsDupToken:
+ * @list:  the values so far
+ * @nb:  how many there are
+ * @seen:  a hash table to use for large lists, NULL at first
+ * @name:  the next value
+ *
+ * libxmljs4: comparing with every earlier value took quadratic time.
+ *
+ * Returns 1 if the value is in the list already, 0 otherwise
+ */
+static int
+xmlIsDupToken(xmlEnumerationPtr list, int nb, xmlHashTablePtr *seen,
+              const xmlChar *name) {
+    if (nb < XML_MIN_HASHED) {
+	for (; list != NULL; list = list->next)
+	    if (xmlStrEqual(name, list->name))
+		return(1);
+	return(0);
+    }
+    if (*seen == NULL) {
+	*seen = xmlHashCreate(4 * nb);
+	for (; list != NULL; list = list->next)
+	    xmlHashAddEntry(*seen, list->name, (void *) list);
+    }
+    return(xmlHashAddEntry(*seen, name, (void *) name) != 0);
+}
+
+/**
  * xmlParseNotationType:
  * @ctxt:  an XML parser context
  *
@@ -5732,7 +5953,9 @@ xmlParseDefaultDecl(xmlParserCtxtPtr ctxt, xmlChar **value) {
 xmlEnumerationPtr
 xmlParseNotationType(xmlParserCtxtPtr ctxt) {
     const xmlChar *name;
-    xmlEnumerationPtr ret = NULL, last = NULL, cur, tmp;
+    xmlEnumerationPtr ret = NULL, last = NULL, cur;
+    xmlHashTablePtr seen = NULL;
+    int nb = 0;
 
     if (RAW != '(') {
 	xmlFatalErr(ctxt, XML_ERR_NOTATION_NOT_STARTED, NULL);
@@ -5747,25 +5970,22 @@ xmlParseNotationType(xmlParserCtxtPtr ctxt) {
 	    xmlFatalErrMsg(ctxt, XML_ERR_NAME_REQUIRED,
 			   "Name expected in NOTATION declaration\n");
             xmlFreeEnumeration(ret);
-	    return(NULL);
+	    ret = NULL;
+	    goto done;
 	}
-	tmp = ret;
-	while (tmp != NULL) {
-	    if (xmlStrEqual(name, tmp->name)) {
-		xmlValidityError(ctxt, XML_DTD_DUP_TOKEN,
+	if (xmlIsDupToken(ret, nb, &seen, name)) {
+	    xmlValidityError(ctxt, XML_DTD_DUP_TOKEN,
 	  "standalone: attribute notation value token %s duplicated\n",
-				 name, NULL);
-		if (!xmlDictOwns(ctxt->dict, name))
-		    xmlFree((xmlChar *) name);
-		break;
-	    }
-	    tmp = tmp->next;
-	}
-	if (tmp == NULL) {
+			     name, NULL);
+	    if (!xmlDictOwns(ctxt->dict, name))
+		xmlFree((xmlChar *) name);
+	} else {
+	    nb++;
 	    cur = xmlCreateEnumeration(name);
 	    if (cur == NULL) {
                 xmlFreeEnumeration(ret);
-                return(NULL);
+                ret = NULL;
+                goto done;
             }
 	    if (last == NULL) ret = last = cur;
 	    else {
@@ -5778,9 +5998,13 @@ xmlParseNotationType(xmlParserCtxtPtr ctxt) {
     if (RAW != ')') {
 	xmlFatalErr(ctxt, XML_ERR_NOTATION_NOT_FINISHED, NULL);
         xmlFreeEnumeration(ret);
-	return(NULL);
+	ret = NULL;
+	goto done;
     }
     NEXT;
+
+done:
+    xmlHashFree(seen, NULL);
     return(ret);
 }
 
@@ -5802,7 +6026,9 @@ xmlParseNotationType(xmlParserCtxtPtr ctxt) {
 xmlEnumerationPtr
 xmlParseEnumerationType(xmlParserCtxtPtr ctxt) {
     xmlChar *name;
-    xmlEnumerationPtr ret = NULL, last = NULL, cur, tmp;
+    xmlEnumerationPtr ret = NULL, last = NULL, cur;
+    xmlHashTablePtr seen = NULL;
+    int nb = 0;
 
     if (RAW != '(') {
 	xmlFatalErr(ctxt, XML_ERR_ATTLIST_NOT_STARTED, NULL);
@@ -5815,27 +6041,23 @@ xmlParseEnumerationType(xmlParserCtxtPtr ctxt) {
         name = xmlParseNmtoken(ctxt);
 	if (name == NULL) {
 	    xmlFatalErr(ctxt, XML_ERR_NMTOKEN_REQUIRED, NULL);
-	    return(ret);
+	    goto done;
 	}
-	tmp = ret;
-	while (tmp != NULL) {
-	    if (xmlStrEqual(name, tmp->name)) {
-		xmlValidityError(ctxt, XML_DTD_DUP_TOKEN,
+	if (xmlIsDupToken(ret, nb, &seen, name)) {
+	    xmlValidityError(ctxt, XML_DTD_DUP_TOKEN,
 	  "standalone: attribute enumeration value token %s duplicated\n",
-				 name, NULL);
-		if (!xmlDictOwns(ctxt->dict, name))
-		    xmlFree(name);
-		break;
-	    }
-	    tmp = tmp->next;
-	}
-	if (tmp == NULL) {
+			     name, NULL);
+	    if (!xmlDictOwns(ctxt->dict, name))
+		xmlFree(name);
+	} else {
+	    nb++;
 	    cur = xmlCreateEnumeration(name);
 	    if (!xmlDictOwns(ctxt->dict, name))
 		xmlFree(name);
 	    if (cur == NULL) {
                 xmlFreeEnumeration(ret);
-                return(NULL);
+                ret = NULL;
+                goto done;
             }
 	    if (last == NULL) ret = last = cur;
 	    else {
@@ -5847,9 +6069,12 @@ xmlParseEnumerationType(xmlParserCtxtPtr ctxt) {
     } while (RAW == '|');
     if (RAW != ')') {
 	xmlFatalErr(ctxt, XML_ERR_ATTLIST_NOT_FINISHED, NULL);
-	return(ret);
+	goto done;
     }
     NEXT;
+
+done:
+    xmlHashFree(seen, NULL);
     return(ret);
 }
 
@@ -8532,6 +8757,10 @@ xmlParseStartTag(xmlParserCtxtPtr ctxt) {
     const xmlChar **atts = ctxt->atts;
     int nbatts = 0;
     int maxatts = ctxt->maxatts;
+    int *table = NULL;
+    int tableSize = XML_MIN_HASHED;
+    unsigned int mask = 0;
+    unsigned long copied;
     int i;
 
     if (RAW != '<') return(NULL);
@@ -8560,18 +8789,6 @@ xmlParseStartTag(xmlParserCtxtPtr ctxt) {
 
 	attname = xmlParseAttribute(ctxt, &attvalue);
         if ((attname != NULL) && (attvalue != NULL)) {
-	    /*
-	     * [ WFC: Unique Att Spec ]
-	     * No attribute name may appear more than once in the same
-	     * start-tag or empty-element tag.
-	     */
-	    for (i = 0; i < nbatts;i += 2) {
-	        if (xmlStrEqual(atts[i], attname)) {
-		    xmlErrAttributeDup(ctxt, NULL, attname);
-		    xmlFree(attvalue);
-		    goto failed;
-		}
-	    }
 	    /*
 	     * Add the pair to atts
 	     */
@@ -8603,7 +8820,28 @@ xmlParseStartTag(xmlParserCtxtPtr ctxt) {
 		ctxt->atts = atts;
 		ctxt->maxatts = maxatts;
 	    }
-	    atts[nbatts++] = attname;
+
+	    /*
+	     * [ WFC: Unique Att Spec ]
+	     * No attribute name may appear more than once in the same
+	     * start-tag or empty-element tag.
+	     */
+	    if (nbatts / 2 >= tableSize) {
+	        tableSize *= 2;
+	        if (table != NULL)
+	            xmlFree(table);
+	        table = xmlNewAttrTable(tableSize, &mask);
+	        for (i = 0; (table != NULL) && (i < nbatts); i += 2)
+	            xmlFirstAttr(table, mask, atts, i, 0, 2);
+	    }
+	    atts[nbatts] = attname;
+	    if (xmlFirstAttr(table, mask, atts, nbatts, 0, 2) < nbatts) {
+	        atts[nbatts] = NULL;
+	        xmlErrAttributeDup(ctxt, NULL, attname);
+	        xmlFree(attvalue);
+	        goto failed;
+	    }
+	    nbatts++;
 	    atts[nbatts++] = attvalue;
 	    atts[nbatts] = NULL;
 	    atts[nbatts + 1] = NULL;
@@ -8631,15 +8869,22 @@ failed:
         GROW;
     }
 
+    if (table != NULL)
+        xmlFree(table);
+
     /*
      * SAX: Start of Element !
      */
+    copied = ctxt->sizeentcopy;
     if ((ctxt->sax != NULL) && (ctxt->sax->startElement != NULL) &&
 	(!ctxt->disableSAX)) {
 	if (nbatts > 0)
 	    ctxt->sax->startElement(ctxt->userData, name, atts);
 	else
 	    ctxt->sax->startElement(ctxt->userData, name, NULL);
+        /* libxmljs4: xmlSAX2StartElement() counts default attributes */
+        if (ctxt->sizeentcopy != copied)
+            xmlParserEntityCheck(ctxt, 0);
     }
 
     if (atts != NULL) {
@@ -8755,13 +9000,10 @@ xmlGetNamespace(xmlParserCtxtPtr ctxt, const xmlChar *prefix) {
     int i;
 
     if (prefix == ctxt->str_xml) return(ctxt->str_xml_ns);
-    for (i = ctxt->nsNr - 2;i >= 0;i-=2)
-        if (ctxt->nsTab[i] == prefix) {
-	    if ((prefix == NULL) && (*ctxt->nsTab[i + 1] == 0))
-	        return(NULL);
-	    return(ctxt->nsTab[i + 1]);
-	}
-    return(NULL);
+    i = xmlParserFindNs(ctxt, prefix);
+    if ((i < 0) || ((prefix == NULL) && (*ctxt->nsTab[i + 1] == 0)))
+        return(NULL);
+    return(ctxt->nsTab[i + 1]);
 }
 
 /**
@@ -9264,6 +9506,9 @@ xmlParseStartTag2(xmlParserCtxtPtr ctxt, const xmlChar **pref,
     int i, j, nbNs, attval;
     unsigned long cur;
     int nsNr = ctxt->nsNr;
+    int *table = NULL, *nstable = NULL;
+    unsigned int mask = 0, nsmask = 0;
+    int nsdup;
 
     if (RAW != '<') return(NULL);
     NEXT1;
@@ -9360,10 +9605,7 @@ xmlParseStartTag2(xmlParserCtxtPtr ctxt, const xmlChar **pref,
             /*
              * check that it's not a defined namespace
              */
-            for (j = 1;j <= nbNs;j++)
-                if (ctxt->nsTab[ctxt->nsNr - 2 * j] == NULL)
-                    break;
-            if (j <= nbNs)
+            if (xmlParserFindNs(ctxt, NULL) >= ctxt->nsNr - 2 * nbNs)
                 xmlErrAttributeDup(ctxt, NULL, attname);
             else
                 if (nsPush(ctxt, NULL, URL) > 0) nbNs++;
@@ -9429,10 +9671,7 @@ xmlParseStartTag2(xmlParserCtxtPtr ctxt, const xmlChar **pref,
             /*
              * check that it's not a defined namespace
              */
-            for (j = 1;j <= nbNs;j++)
-                if (ctxt->nsTab[ctxt->nsNr - 2 * j] == attname)
-                    break;
-            if (j <= nbNs)
+            if (xmlParserFindNs(ctxt, attname) >= ctxt->nsNr - 2 * nbNs)
                 xmlErrAttributeDup(ctxt, aprefix, attname);
             else
                 if (nsPush(ctxt, attname, URL) > 0) nbNs++;
@@ -9525,6 +9764,24 @@ next_attr:
 
 	defaults = xmlHashLookup2(ctxt->attsDefault, localname, prefix);
 	if (defaults != NULL) {
+	    /*
+	     * libxmljs4: upstream 134d2ad8 limits this too, but by the size of
+	     * the attributes, which ordinary DTDs can exceed. This allows one
+	     * default for each byte of input, and always a million.
+	     */
+	    if ((defaults->nbAttrs >= XML_ENT_FIXED_COST / XML_PARSER_NON_LINEAR) &&
+	        (xmlParserEntityCheck(ctxt, defaults->nbAttrs *
+	             (unsigned long) XML_PARSER_NON_LINEAR -
+	             XML_ENT_FIXED_COST))) {
+		localname = NULL;
+		goto done;
+	    }
+
+	    table = xmlNewAttrTable(nbatts / 5 + defaults->nbAttrs, &mask);
+	    if (table != NULL)
+		for (i = 0; i < nbatts; i += 5)
+		    xmlFirstAttr(table, mask, atts, i, 1, 5);
+
 	    for (i = 0;i < defaults->nbAttrs;i++) {
 	        attname = defaults->values[5 * i];
 		aprefix = defaults->values[5 * i + 1];
@@ -9536,10 +9793,8 @@ next_attr:
 		    /*
 		     * check that it's not a defined namespace
 		     */
-		    for (j = 1;j <= nbNs;j++)
-		        if (ctxt->nsTab[ctxt->nsNr - 2 * j] == NULL)
-			    break;
-	            if (j <= nbNs) continue;
+		    if (xmlParserFindNs(ctxt, NULL) >= ctxt->nsNr - 2 * nbNs)
+			continue;
 
 		    nsname = xmlGetNamespace(ctxt, NULL);
 		    if (nsname != defaults->values[5 * i + 2]) {
@@ -9551,10 +9806,8 @@ next_attr:
 		    /*
 		     * check that it's not a defined namespace
 		     */
-		    for (j = 1;j <= nbNs;j++)
-		        if (ctxt->nsTab[ctxt->nsNr - 2 * j] == attname)
-			    break;
-	            if (j <= nbNs) continue;
+		    if (xmlParserFindNs(ctxt, attname) >= ctxt->nsNr - 2 * nbNs)
+			continue;
 
 		    nsname = xmlGetNamespace(ctxt, attname);
 		    if (nsname != defaults->values[2]) {
@@ -9563,15 +9816,6 @@ next_attr:
 			    nbNs++;
 		    }
 		} else {
-		    /*
-		     * check that it's not a defined attribute
-		     */
-		    for (j = 0;j < nbatts;j+=5) {
-			if ((attname == atts[j]) && (aprefix == atts[j+1]))
-			    break;
-		    }
-		    if (j < nbatts) continue;
-
 		    if ((atts == NULL) || (nbatts + 5 > maxatts)) {
 			if (xmlCtxtGrowAttrs(ctxt, nbatts + 5) < 0) {
                             localname = NULL;
@@ -9580,8 +9824,14 @@ next_attr:
 			maxatts = ctxt->maxatts;
 			atts = ctxt->atts;
 		    }
-		    atts[nbatts++] = attname;
-		    atts[nbatts++] = aprefix;
+		    atts[nbatts] = attname;
+		    atts[nbatts + 1] = aprefix;
+		    /*
+		     * check that it's not a defined attribute
+		     */
+		    if (xmlFirstAttr(table, mask, atts, nbatts, 1, 5) < nbatts)
+			continue;
+		    nbatts += 2;
 		    if (aprefix == NULL)
 			atts[nbatts++] = NULL;
 		    else
@@ -9603,6 +9853,9 @@ next_attr:
     /*
      * The attributes checkings
      */
+    if (table == NULL)
+        table = xmlNewAttrTable(nbatts / 5, &mask);
+    nstable = xmlNewAttrTable(nbatts / 5, &nsmask);
     for (i = 0; i < nbatts;i += 5) {
         /*
 	* The default namespace does not apply to attribute names.
@@ -9623,20 +9876,15 @@ next_attr:
 	 * start-tag or empty-element tag.
 	 * As extended by the Namespace in XML REC.
 	 */
-        for (j = 0; j < i;j += 5) {
-	    if (atts[i] == atts[j]) {
-	        if (atts[i+1] == atts[j+1]) {
-		    xmlErrAttributeDup(ctxt, atts[i+1], atts[i]);
-		    break;
-		}
-		if ((nsname != NULL) && (atts[j + 2] == nsname)) {
-		    xmlNsErr(ctxt, XML_NS_ERR_ATTRIBUTE_REDEFINED,
-			     "Namespaced Attribute %s in '%s' redefined\n",
-			     atts[i], nsname, NULL);
-		    break;
-		}
-	    }
-	}
+        j = xmlFirstAttr(table, mask, atts, i, 1, 5);
+        if ((nsname != NULL) &&
+            ((nsdup = xmlFirstAttr(nstable, nsmask, atts, i, 2, 5)) < j)) {
+            xmlNsErr(ctxt, XML_NS_ERR_ATTRIBUTE_REDEFINED,
+                     "Namespaced Attribute %s in '%s' redefined\n",
+                     atts[i], nsname, NULL);
+        } else if (j < i) {
+            xmlErrAttributeDup(ctxt, atts[i+1], atts[i]);
+        }
     }
 
     nsname = xmlGetNamespace(ctxt, prefix);
@@ -9663,6 +9911,10 @@ next_attr:
     }
 
 done:
+    if (table != NULL)
+        xmlFree(table);
+    if (nstable != NULL)
+        xmlFree(nstable);
     /*
      * Free up attribute allocated strings if needed
      */
@@ -10808,6 +11060,8 @@ xmlParseDocument(xmlParserCtxtPtr ctxt) {
 	ctxt->inSubset = 0;
 
         xmlCleanSpecialAttr(ctxt);
+	if (ctxt->instate == XML_PARSER_EOF)
+	    return(-1);
 
 	ctxt->instate = XML_PARSER_PROLOG;
 	xmlParseMisc(ctxt);
@@ -11816,6 +12070,8 @@ xmlParseTryOrFinish(xmlParserCtxtPtr ctxt, int terminate) {
 				    ctxt->extSubURI);
 			ctxt->inSubset = 0;
 			xmlCleanSpecialAttr(ctxt);
+			if (ctxt->instate == XML_PARSER_EOF)
+			    goto done;
 			ctxt->instate = XML_PARSER_PROLOG;
 #ifdef DEBUG_PUSH
 			xmlGenericError(xmlGenericErrorContext,
@@ -14848,6 +15104,8 @@ xmlCtxtReset(xmlParserCtxtPtr ctxt)
     ctxt->name = NULL;
 
     ctxt->nsNr = 0;
+    ctxt->nsHashNr = 0;
+    ctxt->nsHashSize = 0;
 
     DICT_FREE(ctxt->version);
     ctxt->version = NULL;

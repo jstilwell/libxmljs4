@@ -5,6 +5,104 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- **Memory-safety fixes in the tree API.** Each of these could crash the
+  process or read freed memory:
+  - a node that left the element declaring its namespace, through `remove()`,
+    `text(value)`, `replace()`, or a move
+  - `doc.root(node)` with a node from another document
+  - an attribute object whose attribute was replaced by `addChild(attr)`
+  - `setDtd()` while entity references still used the old DTD
+  - `find("id(...)")` after an ID attribute was given a new value
+  - a node added inside itself, or next to a node that is not in a document
+  - an object that only looks like a document, node, or namespace, such as
+    `Object.create(Document.prototype)`
+  - an option object with a getter that throws or that parses something else
+- **Small documents that took seconds or minutes to parse**, even with the
+  default options, now parse in milliseconds. They had very many attributes,
+  namespace declarations, or enumerated values in one tag or DTD declaration.
+- **Default attributes are limited.** A 200 KB document could make the parser
+  create more than a hundred million attributes from its DTD. Parsing now stops
+  with "Maximum entity amplification factor exceeded" once there are more than
+  a million, and more than one for each byte of input.
+- **Very large content models crashed the process.** Validating against a DTD or
+  XSD schema that lists about 47,000 different elements in one content model
+  wrote out of bounds. It is now reported as an error.
+- **Entities that contain themselves crashed the process** when the value of an
+  attribute that used them was read.
+- **SAX parsers read freed memory** when a listener threw, or when a parse
+  error had no `error` listener.
+- **`schematronValidate()` skipped every `<pattern>` without an `id` or
+  `name`**, so a document that broke one of those rules could be reported as
+  valid. If your schema has such patterns, documents that passed before can
+  fail now.
+- **Schemas that crashed the process or never finished** are handled: RELAX NG
+  schemas with nested name choices, some recursive definitions, or many empty
+  `<except>` elements, and XSD schemas with some substitution groups.
+- **Cloning or copying a tree about 100,000 levels deep** no longer overflows
+  the stack. Parsing input that deep needs `huge: true`.
+- **Buffers of 2 GiB or more are rejected** with a `RangeError`. Their length
+  used to wrap around.
+
+### Changed
+
+- **`doc.root(node)` copies a node that belongs to another document** and
+  returns the copy, like `addChild()` already did. The original stays where it
+  is.
+- **`addPrevSibling()`, `addNextSibling()`, and `replace()` return the inserted
+  copy** when the node came from another document, as documented. They used to
+  return the original, which is not in the tree.
+- **Impossible moves throw** instead of corrupting the tree: a node inside
+  itself, or an attribute as a sibling or replacement. Methods of a node that
+  no longer exists throw "This node no longer exists".
+- **`doc.toString({ encoding })` throws for an unsupported encoding.** It used to
+  return `null`.
+- **"Too many ID attributes" is reported once** for each extra ID attribute that
+  a DTD declares. Every earlier one used to be reported again each time.
+
+### Fixed
+
+- **Parsing many documents in one loop crashed the process** at 2 GiB, if the
+  loop never paused for the event loop. Node.js only released the documents
+  after such a pause. They are now released while the loop runs, and
+  `memoryUsage()` is right above 2 GiB.
+- **`doc.toString({ encoding })` returns readable text** for ISO-8859-x and
+  UTF-16. Every non-ASCII character used to be garbled.
+- **Random "Unknown failure" crashes** when a node was wrapped again shortly
+  after its parent's object was garbage collected.
+- **Worker threads.** A worker that exits after parsing, or that is stopped
+  with `terminate()` while parsing, no longer aborts the whole process.
+- **`validate()` no longer changes the schema document.** It removed comments
+  and blank text from it.
+- **RELAX NG name choices nested in each other** accept every name in them.
+- **SAX parsing no longer holds on to every event** until the parse call
+  returns. A 14 MB document took about 480 MB of extra memory, and now takes
+  about 50 MB.
+- **Missing `xmlns` declarations.** Moving a node out of the scope of its
+  namespace now declares the namespace at its new place. Moves within the
+  scope give the same output as before.
+- **Memory leaks** in `text(value)`, in `replace()` on a node without a parent,
+  and in `clone().namespace()`.
+- **`Namespace` objects keep their `prefix()` and `href()`** after their
+  document is garbage collected.
+- **`node.addNextSibling(node)`, `node.addPrevSibling(node)`, and
+  `node.replace(node)`** do nothing. They used to remove the node.
+
+### Internal
+
+- Removed 13 libxml2 source files that were never compiled, which makes the
+  package smaller.
+- Updated development tools with known vulnerabilities. The package's own two
+  dependencies had none.
+- The Alpine images that CI builds the musl binary in are pinned by digest.
+- `bin/deploy.sh` only publishes. Releases go through a pull request, because
+  `main` no longer accepts direct pushes.
+- CI runs ESLint, and [SECURITY.md](SECURITY.md) says how to report a
+  vulnerability.
+
 ## [2.1.0] - 2026-10-11
 
 ### Added
@@ -252,6 +350,7 @@ Initial release of the fork, from
 - **Replaced the `bindings` package**: native addon loading no longer depends
   on it.
 
+[Unreleased]: https://github.com/jstilwell/libxmljs4/compare/v2.1.0...HEAD
 [2.1.0]: https://github.com/jstilwell/libxmljs4/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/jstilwell/libxmljs4/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/jstilwell/libxmljs4/compare/v1.2.0...v2.0.0

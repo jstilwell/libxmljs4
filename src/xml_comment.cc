@@ -1,5 +1,4 @@
 // Copyright 2009, Squish Tech, LLC.
-#include <cassert>
 #include <string>
 
 #include "xml_comment.h"
@@ -15,7 +14,7 @@ Napi::FunctionReference &XmlComment::constructor(Napi::Env env) {
 }
 
 XmlComment::XmlComment(const Napi::CallbackInfo& info)
-    : Napi::ObjectWrap<XmlComment>(info), XmlNode(nullptr) {
+    : Napi::ObjectWrap<XmlComment>(info) {
   // Zero-argument form: called from C++ factory. Caller sets xml_obj directly.
   if (info.Length() == 0) return;
 
@@ -28,15 +27,12 @@ XmlComment::XmlComment(const Napi::CallbackInfo& info)
     return;
   }
 
-  if (!info[0].IsObject() ||
-      !info[0].As<Napi::Object>().InstanceOf(XmlDocument::constructor(env).Value())) {
+  XmlDocument *document = UnwrapArg<XmlDocument>(info[0]);
+  if (document == nullptr) {
     Napi::Error::New(env, "document argument must be an instance of Document")
         .ThrowAsJavaScriptException();
     return;
   }
-
-  XmlDocument *document = XmlDocument::Unwrap(info[0].As<Napi::Object>());
-  assert(document);
 
   const char *content = nullptr;
   std::string content_buf;
@@ -46,15 +42,7 @@ XmlComment::XmlComment(const Napi::CallbackInfo& info)
   }
 
   xmlNode *comm = xmlNewDocComment(document->xml_obj, (const xmlChar *)content);
-  this->xml_obj = comm;
-  comm->_private = static_cast<XmlNode *>(this);
-  this->ancestor = nullptr;
-  if (comm->doc && comm->doc->_private) {
-    this->doc = comm->doc;
-    static_cast<XmlDocument *>(comm->doc->_private)->Ref();
-  }
-  this->ref_wrapped_ancestor();
-  this->attach(info.This().As<Napi::Object>());
+  this->bind(this, comm);
 
   // Keep a reference to the document JS object to prevent GC
   info.This().As<Napi::Object>().Set("document", info[0]);
@@ -62,22 +50,7 @@ XmlComment::XmlComment(const Napi::CallbackInfo& info)
 
 // static
 Napi::Object XmlComment::New(Napi::Env env, xmlNode *node) {
-  if (XmlNode *existing = XmlNode::live_wrapper(node)) {
-    return existing->Value_();
-  }
-
-  Napi::Object obj = constructor(env).New({});
-  XmlComment *wrapper = Napi::ObjectWrap<XmlComment>::Unwrap(obj);
-  wrapper->xml_obj = node;
-  node->_private = static_cast<XmlNode *>(wrapper);
-  wrapper->ancestor = nullptr;
-  if (node->doc && node->doc->_private) {
-    wrapper->doc = node->doc;
-    static_cast<XmlDocument *>(node->doc->_private)->Ref();
-  }
-  wrapper->ref_wrapped_ancestor();
-  wrapper->attach(obj);
-  return obj;
+  return XmlNode::Wrap<XmlComment>(env, node);
 }
 
 Napi::Value XmlComment::Text(const Napi::CallbackInfo& info) {
@@ -111,25 +84,10 @@ Napi::Value XmlComment::get_content(Napi::Env env) {
 
 // static
 void XmlComment::Init(Napi::Env env, Napi::Object exports) {
-  Napi::Function func = DefineClass(env, "Comment", {
-    // XmlNode base methods
-    InstanceMethod("doc",         &XmlComment::Doc),
-    InstanceMethod("parent",      &XmlComment::Parent),
-    InstanceMethod("namespace",   &XmlComment::Namespace),
-    InstanceMethod("namespaces",  &XmlComment::Namespaces),
-    InstanceMethod("prevSibling", &XmlComment::PrevSibling),
-    InstanceMethod("nextSibling", &XmlComment::NextSibling),
-    InstanceMethod("line",        &XmlComment::LineNumber),
-    InstanceMethod("type",        &XmlComment::Type),
-    InstanceMethod("remove",      &XmlComment::Remove),
-    InstanceMethod("clone",       &XmlComment::Clone),
-    InstanceMethod("toString",    &XmlComment::ToString),
-    // Own methods
-    InstanceMethod("text", &XmlComment::Text),
+  XmlNode::Define<XmlComment>(env, exports, "Comment", {
+    InstanceMethod("namespace", &XmlNode::Guarded<&XmlNode::Namespace>),
+    InstanceMethod("text", &XmlNode::Guarded<&XmlComment::Text>),
   });
-
-  constructor(env) = Napi::Persistent(func);
-  exports.Set("Comment", func);
 }
 
 } // namespace libxmljs

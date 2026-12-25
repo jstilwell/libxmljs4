@@ -1736,7 +1736,9 @@ xmlNodeListGetString(xmlDocPtr doc, const xmlNode *list, int inLine)
         } else if (node->type == XML_ENTITY_REF_NODE) {
             if (inLine) {
                 ent = xmlGetDocEntity(doc, node->name);
-                if (ent != NULL) {
+                if ((ent != NULL) && (ent->flags & XML_ENT_EXPANDING)) {
+                    /* libxmljs4: never expand an entity inside itself */
+                } else if (ent != NULL) {
                     xmlChar *buffer;
 
                     /* an entity content can be any "well balanced chunk",
@@ -1746,7 +1748,9 @@ xmlNodeListGetString(xmlDocPtr doc, const xmlNode *list, int inLine)
                      * entity reference nodes (among others).
                      * -> we recursive  call xmlNodeListGetString()
                      * which handles these types */
+                    ent->flags |= XML_ENT_EXPANDING;
                     buffer = xmlNodeListGetString(doc, ent->children, 1);
+                    ent->flags &= ~XML_ENT_EXPANDING;
                     if (buffer != NULL) {
                         ret = xmlStrcat(ret, buffer);
                         xmlFree(buffer);
@@ -1818,7 +1822,9 @@ xmlNodeListGetRawString(const xmlDoc *doc, const xmlNode *list, int inLine)
         } else if (node->type == XML_ENTITY_REF_NODE) {
             if (inLine) {
                 ent = xmlGetDocEntity(doc, node->name);
-                if (ent != NULL) {
+                if ((ent != NULL) && (ent->flags & XML_ENT_EXPANDING)) {
+                    /* libxmljs4: never expand an entity inside itself */
+                } else if (ent != NULL) {
                     xmlChar *buffer;
 
                     /* an entity content can be any "well balanced chunk",
@@ -1828,8 +1834,10 @@ xmlNodeListGetRawString(const xmlDoc *doc, const xmlNode *list, int inLine)
                      * entity reference nodes (among others).
                      * -> we recursive  call xmlNodeListGetRawString()
                      * which handles these types */
+                    ent->flags |= XML_ENT_EXPANDING;
                     buffer =
                         xmlNodeListGetRawString(doc, ent->children, 1);
+                    ent->flags &= ~XML_ENT_EXPANDING;
                     if (buffer != NULL) {
                         ret = xmlStrcat(ret, buffer);
                         xmlFree(buffer);
@@ -4219,9 +4227,10 @@ xmlCopyPropList(xmlNodePtr target, xmlAttrPtr cur) {
  * namespace info, but don't recurse on children.
  */
 
+/* libxmljs4: copies @node itself, xmlStaticCopyNode() adds the children. */
 static xmlNodePtr
-xmlStaticCopyNode(xmlNodePtr node, xmlDocPtr doc, xmlNodePtr parent,
-                  int extended) {
+xmlStaticCopyNodeSelf(xmlNodePtr node, xmlDocPtr doc, xmlNodePtr parent,
+                      int extended) {
     xmlNodePtr ret;
 
     if (node == NULL) return(NULL);
@@ -4359,9 +4368,6 @@ xmlStaticCopyNode(xmlNodePtr node, xmlDocPtr doc, xmlNodePtr parent,
             ret->children = node->children;
 	}
 	ret->last = ret->children;
-    } else if ((node->children != NULL) && (extended != 2)) {
-        ret->children = xmlStaticCopyNodeList(node->children, doc, ret);
-	UPDATE_LAST_CHILD_AND_PARENT(ret)
     }
 
 out:
@@ -4370,6 +4376,67 @@ out:
         ((__xmlRegisterCallbacks) && (xmlRegisterNodeDefaultValue)))
 	xmlRegisterNodeDefaultValue((xmlNodePtr)ret);
     return(ret);
+}
+
+/* libxmljs4: true if the children of @node are nodes that a copy needs too. */
+static int
+xmlHasOwnChildren(xmlNodePtr node) {
+    return((node->children != NULL) &&
+           ((node->type == XML_ELEMENT_NODE) ||
+            (node->type == XML_DOCUMENT_FRAG_NODE) ||
+            (node->type == XML_XINCLUDE_START) ||
+            (node->type == XML_XINCLUDE_END)));
+}
+
+/*
+ * libxmljs4: loops instead of recursing, because a deep tree would overflow
+ * the stack.
+ */
+static xmlNodePtr
+xmlStaticCopyNode(xmlNodePtr node, xmlDocPtr doc, xmlNodePtr parent,
+                  int extended) {
+    xmlNodePtr ret, cur, copy, last = NULL;
+
+    ret = xmlStaticCopyNodeSelf(node, doc, parent, extended);
+    if ((ret == NULL) || (extended != 1) || (!xmlHasOwnChildren(node)))
+        return(ret);
+
+    parent = ret;
+    cur = node->children;
+    while (cur != NULL) {
+        copy = xmlStaticCopyNodeSelf(cur, doc, parent, 1);
+        if (copy == NULL)
+            break;
+        copy->prev = last;
+        if (last != NULL)
+            last->next = copy;
+        else
+            parent->children = copy;
+        last = copy;
+        if (xmlHasOwnChildren(cur)) {
+            parent = copy;
+            last = NULL;
+            cur = cur->children;
+            continue;
+        }
+        while ((cur->next == NULL) && (parent != ret)) {
+            /* parent->last stays unset until here, so that xmlAddChild()
+             * does not merge adjacent text nodes */
+            parent->last = last;
+            last = parent;
+            parent = parent->parent;
+            cur = cur->parent;
+        }
+        cur = cur->next;
+    }
+    /* parent is ret here, except if a copy failed */
+    while (1) {
+        parent->last = last;
+        if (parent == ret)
+            return(ret);
+        last = parent;
+        parent = parent->parent;
+    }
 }
 
 static xmlNodePtr
@@ -5524,6 +5591,9 @@ xmlBufGetNodeContent(xmlBufPtr buf, const xmlNode *cur)
                 ent = xmlGetDocEntity(cur->doc, cur->name);
                 if (ent == NULL)
                     return(-1);
+                /* libxmljs4: never expand an entity inside itself */
+                if (ent->flags & XML_ENT_EXPANDING)
+                    break;
 
                 /* an entity content can be any "well balanced chunk",
                  * i.e. the result of the content [43] production:
@@ -5531,10 +5601,12 @@ xmlBufGetNodeContent(xmlBufPtr buf, const xmlNode *cur)
                  * -> we iterate through child nodes and recursive call
                  * xmlNodeGetContent() which handles all possible node types */
                 tmp = ent->children;
+                ent->flags |= XML_ENT_EXPANDING;
                 while (tmp) {
 		    xmlBufGetNodeContent(buf, tmp);
                     tmp = tmp->next;
                 }
+                ent->flags &= ~XML_ENT_EXPANDING;
 		break;
             }
         case XML_ENTITY_NODE:

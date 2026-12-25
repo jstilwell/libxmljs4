@@ -17,6 +17,7 @@
 #include <libxml/tree.h>
 #include <libxml/parser.h>
 #include <libxml/parserInternals.h>
+#include <libxml/hash.h>
 #include <libxml/valid.h>
 #include <libxml/entities.h>
 #include <libxml/xmlerror.h>
@@ -1065,13 +1066,47 @@ xmlSAX2EndDocument(void *ctx)
     }
 }
 
+/*
+ * libxmljs4: appends @attr to the current element. @last holds the last
+ * attribute, because walking to it for each one took quadratic time.
+ */
+static void
+xmlSAX2AppendAttr(xmlParserCtxtPtr ctxt, xmlAttrPtr attr, xmlAttrPtr *last)
+{
+    attr->parent = ctxt->node;
+    attr->doc = ctxt->myDoc;
+    if (*last == NULL) {
+	ctxt->node->properties = attr;
+    } else {
+	(*last)->next = attr;
+	attr->prev = *last;
+    }
+    *last = attr;
+}
+
 #if defined(LIBXML_SAX1_ENABLED) || defined(LIBXML_HTML_ENABLED) || defined(LIBXML_WRITER_ENABLED) || defined(LIBXML_DOCB_ENABLED) || defined(LIBXML_LEGACY_ENABLED)
+/*
+ * libxmljs4: whether an attribute was specified. @seen is a hash table of the
+ * names in @atts, or NULL if there are only a few.
+ */
+static int
+xmlSAX2HasAtt(const xmlChar **atts, xmlHashTablePtr seen, const xmlChar *name)
+{
+    if (seen != NULL)
+        return(xmlHashLookup(seen, name) != NULL);
+    for (; (atts != NULL) && (*atts != NULL); atts += 2)
+        if (xmlStrEqual(*atts, name))
+            return(1);
+    return(0);
+}
+
 /**
  * xmlSAX2AttributeInternal:
  * @ctx: the user data (XML parser context)
  * @fullname:  The attribute name, including namespace prefix
  * @value:  The attribute value
  * @prefix: the prefix on the element node
+ * @last: the last attribute of the element so far
  *
  * Handle an attribute that has been read by the parser.
  * The default handling is to convert the attribute into an
@@ -1080,7 +1115,8 @@ xmlSAX2EndDocument(void *ctx)
  */
 static void
 xmlSAX2AttributeInternal(void *ctx, const xmlChar *fullname,
-             const xmlChar *value, const xmlChar *prefix ATTRIBUTE_UNUSED)
+             const xmlChar *value, const xmlChar *prefix ATTRIBUTE_UNUSED,
+             xmlAttrPtr *last)
 {
     xmlParserCtxtPtr ctxt = (xmlParserCtxtPtr) ctx;
     xmlAttrPtr ret;
@@ -1315,9 +1351,10 @@ xmlSAX2AttributeInternal(void *ctx, const xmlChar *fullname,
     }
 
     /* !!!!!! <a toto:arg="" xmlns:toto="http://toto.com"> */
-    ret = xmlNewNsPropEatName(ctxt->node, namespace, name, NULL);
+    ret = xmlNewNsPropEatName(NULL, namespace, name, NULL);
 
     if (ret != NULL) {
+        xmlSAX2AppendAttr(ctxt, ret, last);
         if ((ctxt->replaceEntities == 0) && (!ctxt->html)) {
 	    xmlNodePtr tmp;
 
@@ -1420,9 +1457,10 @@ error:
  */
 static void
 xmlCheckDefaultedAttributes(xmlParserCtxtPtr ctxt, const xmlChar *name,
-	const xmlChar *prefix, const xmlChar **atts) {
+	const xmlChar *prefix, const xmlChar **atts, xmlAttrPtr *last) {
     xmlElementPtr elemDecl;
-    const xmlChar *att;
+    xmlHashTablePtr seen = NULL;
+    unsigned long nbDefaults = 0;
     int internal = 1;
     int i;
 
@@ -1430,6 +1468,19 @@ xmlCheckDefaultedAttributes(xmlParserCtxtPtr ctxt, const xmlChar *name,
     if (elemDecl == NULL) {
 	elemDecl = xmlGetDtdQElementDesc(ctxt->myDoc->extSubset, name, prefix);
 	internal = 0;
+    }
+
+    for (i = 0; (elemDecl != NULL) && (atts != NULL) && (atts[i] != NULL); )
+        i += 2;
+    if (i > 64) {
+        seen = xmlHashCreate(i);
+        while ((seen != NULL) && (i > 0)) {
+            i -= 2;
+            if (xmlHashAddEntry(seen, atts[i], (void *) atts) < 0) {
+                xmlHashFree(seen, NULL);
+                seen = NULL;
+            }
+        }
     }
 
 process_external_subset:
@@ -1469,18 +1520,7 @@ process_external_subset:
 		     * Check that the attribute is not declared in the
 		     * serialization
 		     */
-		    att = NULL;
-		    if (atts != NULL) {
-			i = 0;
-			att = atts[i];
-			while (att != NULL) {
-			    if (xmlStrEqual(att, fulln))
-				break;
-			    i += 2;
-			    att = atts[i];
-			}
-		    }
-		    if (att == NULL) {
+		    if (!xmlSAX2HasAtt(atts, seen, fulln)) {
 		        xmlErrValid(ctxt, XML_DTD_STANDALONE_DEFAULTED,
       "standalone: attribute %s on %s defaulted from external subset\n",
 				    (const char *)fulln,
@@ -1528,27 +1568,18 @@ process_external_subset:
                         fulln = xmlBuildQName(attr->name, attr->prefix, fn, 50);
 			if (fulln == NULL) {
 			    xmlSAX2ErrMemory(ctxt, "xmlSAX2StartElement");
-			    return;
+			    goto done;
 			}
 
 			/*
 			 * Check that the attribute is not declared in the
 			 * serialization
 			 */
-			att = NULL;
-			if (atts != NULL) {
-			    i = 0;
-			    att = atts[i];
-			    while (att != NULL) {
-				if (xmlStrEqual(att, fulln))
-				    break;
-				i += 2;
-				att = atts[i];
-			    }
-			}
-			if (att == NULL) {
+			nbDefaults++;
+			if (!xmlSAX2HasAtt(atts, seen, fulln)) {
 			    xmlSAX2AttributeInternal(ctxt, fulln,
-						 attr->defaultValue, prefix);
+						 attr->defaultValue, prefix,
+						 last);
 			}
 			if ((fulln != fn) && (fulln != attr->name))
 			    xmlFree(fulln);
@@ -1564,6 +1595,16 @@ process_external_subset:
 	    goto process_external_subset;
 	}
     }
+
+done:
+    if (seen != NULL)
+        xmlHashFree(seen, NULL);
+    /*
+     * The same limit as in xmlParseStartTag2(). The parser can't be stopped
+     * from here, so xmlParseStartTag() does the check.
+     */
+    if ((nbDefaults >= 5) && (ctxt->sizeentcopy < ULONG_MAX / 2))
+        ctxt->sizeentcopy += nbDefaults * 10 - 50;
 }
 
 /**
@@ -1585,6 +1626,7 @@ xmlSAX2StartElement(void *ctx, const xmlChar *fullname, const xmlChar **atts)
     xmlChar *prefix;
     const xmlChar *att;
     const xmlChar *value;
+    xmlAttrPtr last = NULL;
     int i;
 
     if ((ctx == NULL) || (fullname == NULL) || (ctxt->myDoc == NULL)) return;
@@ -1686,7 +1728,7 @@ xmlSAX2StartElement(void *ctx, const xmlChar *fullname, const xmlChar **atts)
          */
         if ((ctxt->myDoc->intSubset != NULL) ||
             (ctxt->myDoc->extSubset != NULL)) {
-            xmlCheckDefaultedAttributes(ctxt, name, prefix, atts);
+            xmlCheckDefaultedAttributes(ctxt, name, prefix, atts, &last);
         }
 
         /*
@@ -1699,7 +1741,7 @@ xmlSAX2StartElement(void *ctx, const xmlChar *fullname, const xmlChar **atts)
 	    while ((att != NULL) && (value != NULL)) {
 		if ((att[0] == 'x') && (att[1] == 'm') && (att[2] == 'l') &&
 		    (att[3] == 'n') && (att[4] == 's'))
-		    xmlSAX2AttributeInternal(ctxt, att, value, prefix);
+		    xmlSAX2AttributeInternal(ctxt, att, value, prefix, &last);
 
 		att = atts[i++];
 		value = atts[i++];
@@ -1738,7 +1780,7 @@ xmlSAX2StartElement(void *ctx, const xmlChar *fullname, const xmlChar **atts)
 	value = atts[i++];
 	if (ctxt->html) {
 	    while (att != NULL) {
-		xmlSAX2AttributeInternal(ctxt, att, value, NULL);
+		xmlSAX2AttributeInternal(ctxt, att, value, NULL, &last);
 		att = atts[i++];
 		value = atts[i++];
 	    }
@@ -1746,7 +1788,7 @@ xmlSAX2StartElement(void *ctx, const xmlChar *fullname, const xmlChar **atts)
 	    while ((att != NULL) && (value != NULL)) {
 		if ((att[0] != 'x') || (att[1] != 'm') || (att[2] != 'l') ||
 		    (att[3] != 'n') || (att[4] != 's'))
-		    xmlSAX2AttributeInternal(ctxt, att, value, NULL);
+		    xmlSAX2AttributeInternal(ctxt, att, value, NULL, &last);
 
 		/*
 		 * Next ones
@@ -1949,6 +1991,29 @@ decode:
 #endif /* LIBXML_VALID_ENABLED */
 
 /**
+ * xmlSAX2SearchNs:
+ * @ctxt: an XML parser context
+ * @node: an open element
+ * @prefix: the namespace prefix
+ *
+ * libxmljs4: xmlSearchNs() walks over every declaration of every ancestor.
+ * xmlSAX2StartElementNs() keeps the nodes of the declarations in scope in
+ * ctxt->nsNodes, at the position they have in ctxt->nsTab.
+ *
+ * Returns the namespace or NULL
+ */
+static xmlNsPtr
+xmlSAX2SearchNs(xmlParserCtxtPtr ctxt, xmlNodePtr node, const xmlChar *prefix)
+{
+    int i = xmlParserFindNs(ctxt, prefix);
+
+    if ((i >= 0) && (i / 2 < ctxt->nsNodesMax) &&
+        (ctxt->nsNodes[i / 2] != NULL))
+	return(ctxt->nsNodes[i / 2]);
+    return(xmlSearchNs(ctxt->myDoc, node, prefix));
+}
+
+/**
  * xmlSAX2AttributeNs:
  * @ctx: the user data (XML parser context)
  * @localname:  the local name of the attribute
@@ -1967,7 +2032,8 @@ xmlSAX2AttributeNs(xmlParserCtxtPtr ctxt,
                    const xmlChar * localname,
                    const xmlChar * prefix,
 		   const xmlChar * value,
-		   const xmlChar * valueend)
+		   const xmlChar * valueend,
+		   xmlAttrPtr * last)
 {
     xmlAttrPtr ret;
     xmlNsPtr namespace = NULL;
@@ -1977,7 +2043,7 @@ xmlSAX2AttributeNs(xmlParserCtxtPtr ctxt,
      * Note: if prefix == NULL, the attribute is not in the default namespace
      */
     if (prefix != NULL)
-	namespace = xmlSearchNs(ctxt->myDoc, ctxt->node, prefix);
+	namespace = xmlSAX2SearchNs(ctxt, ctxt->node, prefix);
 
     /*
      * allocate the node
@@ -1986,42 +2052,24 @@ xmlSAX2AttributeNs(xmlParserCtxtPtr ctxt,
         ret = ctxt->freeAttrs;
 	ctxt->freeAttrs = ret->next;
 	ctxt->freeAttrsNr--;
-	memset(ret, 0, sizeof(xmlAttr));
-	ret->type = XML_ATTRIBUTE_NODE;
-
-	ret->parent = ctxt->node;
-	ret->doc = ctxt->myDoc;
-	ret->ns = namespace;
-
-	if (ctxt->dictNames)
-	    ret->name = localname;
-	else
-	    ret->name = xmlStrdup(localname);
-
-        /* link at the end to preserve order, TODO speed up with a last */
-	if (ctxt->node->properties == NULL) {
-	    ctxt->node->properties = ret;
-	} else {
-	    xmlAttrPtr prev = ctxt->node->properties;
-
-	    while (prev->next != NULL) prev = prev->next;
-	    prev->next = ret;
-	    ret->prev = prev;
-	}
-
-	if ((__xmlRegisterCallbacks) && (xmlRegisterNodeDefaultValue))
-	    xmlRegisterNodeDefaultValue((xmlNodePtr)ret);
     } else {
-	if (ctxt->dictNames)
-	    ret = xmlNewNsPropEatName(ctxt->node, namespace,
-	                              (xmlChar *) localname, NULL);
-	else
-	    ret = xmlNewNsProp(ctxt->node, namespace, localname, NULL);
+	ret = (xmlAttrPtr) xmlMalloc(sizeof(xmlAttr));
 	if (ret == NULL) {
 	    xmlErrMemory(ctxt, "xmlSAX2AttributeNs");
 	    return;
 	}
     }
+    memset(ret, 0, sizeof(xmlAttr));
+    ret->type = XML_ATTRIBUTE_NODE;
+    ret->ns = namespace;
+    if (ctxt->dictNames)
+	ret->name = localname;
+    else
+	ret->name = xmlStrdup(localname);
+    xmlSAX2AppendAttr(ctxt, ret, last);
+
+    if ((__xmlRegisterCallbacks) && (xmlRegisterNodeDefaultValue))
+	xmlRegisterNodeDefaultValue((xmlNodePtr)ret);
 
     if ((ctxt->replaceEntities == 0) && (!ctxt->html)) {
 	xmlNodePtr tmp;
@@ -2209,7 +2257,9 @@ xmlSAX2StartElementNs(void *ctx,
     xmlNsPtr last = NULL, ns;
     const xmlChar *uri, *pref;
     xmlChar *lname = NULL;
+    xmlAttrPtr lastAttr = NULL;
     int i, j;
+    int firstNs;
 
     if (ctx == NULL) return;
     parent = ctxt->node;
@@ -2295,10 +2345,30 @@ xmlSAX2StartElementNs(void *ctx,
     /*
      * Build the namespace list
      */
+    firstNs = ctxt->nsNr / 2 - nb_namespaces;
+    if ((nb_namespaces > 0) &&
+        (firstNs + nb_namespaces > ctxt->nsNodesMax)) {
+	int max = ctxt->nsMax / 2;
+	xmlNsPtr *tmp = (xmlNsPtr *) xmlRealloc(ctxt->nsNodes,
+	                                        max * sizeof(xmlNsPtr));
+
+	if (tmp == NULL) {
+	    xmlSAX2ErrMemory(ctxt, "xmlSAX2StartElementNs");
+	    xmlFree(ctxt->nsNodes);
+	    max = 0;
+	} else {
+	    memset(tmp + ctxt->nsNodesMax, 0,
+	           (max - ctxt->nsNodesMax) * sizeof(xmlNsPtr));
+	}
+	ctxt->nsNodes = tmp;
+	ctxt->nsNodesMax = max;
+    }
     for (i = 0,j = 0;j < nb_namespaces;j++) {
         pref = namespaces[i++];
 	uri = namespaces[i++];
 	ns = xmlNewNs(NULL, uri, pref);
+	if (firstNs + j < ctxt->nsNodesMax)
+	    ctxt->nsNodes[firstNs + j] = ns;
 	if (ns != NULL) {
 	    if (last == NULL) {
 	        ret->nsDef = last = ns;
@@ -2330,6 +2400,8 @@ xmlSAX2StartElementNs(void *ctx,
      * We are parsing a new node.
      */
     if (nodePush(ctxt, ret) < 0) {
+        for (j = firstNs; j < ctxt->nsNodesMax; j++)
+            ctxt->nsNodes[j] = NULL;
         xmlUnlinkNode(ret);
         xmlFreeNode(ret);
         return;
@@ -2358,7 +2430,7 @@ xmlSAX2StartElementNs(void *ctx,
      * Note that, if prefix is NULL, this searches for the default Ns
      */
     if ((URI != NULL) && (ret->ns == NULL)) {
-        ret->ns = xmlSearchNs(ctxt->myDoc, parent, prefix);
+        ret->ns = xmlSAX2SearchNs(ctxt, parent, prefix);
 	if ((ret->ns == NULL) && (xmlStrEqual(prefix, BAD_CAST "xml"))) {
 	    ret->ns = xmlSearchNs(ctxt->myDoc, ret, prefix);
 	}
@@ -2396,7 +2468,8 @@ xmlSAX2StartElementNs(void *ctx,
 		                              attributes[j]);
 		    if (fullname != NULL) {
 			xmlSAX2AttributeNs(ctxt, fullname, NULL,
-			                   attributes[j+3], attributes[j+4]);
+			                   attributes[j+3], attributes[j+4],
+			                   &lastAttr);
 		        continue;
 		    }
 		} else {
@@ -2404,14 +2477,16 @@ xmlSAX2StartElementNs(void *ctx,
 		                          NULL, 0);
 		    if (lname != NULL) {
 			xmlSAX2AttributeNs(ctxt, lname, NULL,
-			                   attributes[j+3], attributes[j+4]);
+			                   attributes[j+3], attributes[j+4],
+			                   &lastAttr);
 			xmlFree(lname);
 		        continue;
 		    }
 		}
 	    }
 	    xmlSAX2AttributeNs(ctxt, attributes[j], attributes[j+1],
-			       attributes[j+3], attributes[j+4]);
+			       attributes[j+3], attributes[j+4],
+			                   &lastAttr);
 	}
     }
 

@@ -73,10 +73,10 @@ listed under "Skipped patches" and the hand-maintained `xmlversion.h`.
 | 17 | `CVE-2025-32415.patch` | 384cc7c1 | CVE-2025-32415 | xmlschemas.c |
 | 18 | `CVE-2025-6021.patch` | acbbeef9 | CVE-2025-6021 | tree.c |
 | 19 | `CVE-2025-49794_49796.patch` | f7ebc65f | CVE-2025-49794, CVE-2025-49796 | schematron.c |
-| 20 | `CVE-2025-6170.patch` | 5e9ec5c1 | CVE-2025-6170 | debugXML.c (not compiled) |
+| 20 | `CVE-2025-6170.patch` | 5e9ec5c1 | CVE-2025-6170 | debugXML.c (removed, see below) |
 | 21 | `CVE-2025-7425.patch` | Apple fix for libxslt#140 | CVE-2025-7425 | HTMLparser.c, SAX2.c, include/libxml/tree.h, parser.c, tree.c, valid.c, xmlreader.c, xmlschemas.c, xmlschemastypes.c |
 | 22 | `CVE-2025-9714.patch` | 677a4264 | CVE-2025-9714 | xpath.c |
-| 23 | `CVE-2026-1757.patch` | 5446460a | CVE-2026-1757 | debugXML.c (not compiled) |
+| 23 | `CVE-2026-1757.patch` | 5446460a | CVE-2026-1757 | debugXML.c (removed, see below) |
 | 24 | `0030-Fix-memory-leak-of-prefix-in-xmlTextWriterStartEleme.patch` | 7d138310 | memory leak | xmlwriter.c |
 | 25 | `CVE-2025-8732.patch` | 3425dece | CVE-2025-8732 | catalog.c |
 | 26 | `CVE-2026-0990.patch` | ac6f0fde | CVE-2026-0990 | catalog.c |
@@ -113,6 +113,36 @@ For #36, Ubuntu's own `CVE-2026-76781.patch` targets a `catalog.c` that lacks
 the CVE-2026-0992 follow-up (#28), so its context does not match this tree.
 The upstream one-line hunk was used instead.
 
+### 3. Other upstream fixes without a CVE
+
+| # | Upstream commit | Fixes | Files touched here |
+|---|---|---|---|
+| 41 | bb7169b5 | endless loop in RELAX NG schemas (`xmlRelaxNGSimplify`) | relaxng.c |
+| 42 | abb5a93f | endless loop in XSD schemas (`xmlSchemaCheckElemSubstGroup`) | xmlschemas.c |
+| 43 | d320a683 | stack overflow with entities that contain themselves (`xmlParseAttValueComplex`) | parser.c |
+| 44 | 86105c04 | use after free when an error handler stops the parser at a stray `]]>` (`xmlParseCharData`) | parser.c |
+| 45 | 24caea63 | integer overflow and out-of-bounds write for very large content models (`xmlRegCalloc2`). `XML_MAX_ITEMS` does not exist here, so its value is written out. | xmlregexp.c |
+
+### 4. Changes made for libxmljs4
+
+Not from upstream. Each spot in the source has a comment that starts with
+`libxmljs4:`.
+
+| # | File | Change |
+|---|---|---|
+| L1 | tree.c | `xmlStaticCopyNode` loops instead of recursing, so copying a very deep tree does not overflow the stack. The copies are identical. |
+| L2 | relaxng.c | `xmlRelaxNGParseNameClass` links the names of a choice once. This replaces upstream 5bb84b47, which stops the loop but drops a name that follows a nested choice. |
+| L3 | relaxng.c | `xmlRelaxNGComputeInterleaves` checks for cycles first, because definitions that the start pattern does not reach were never checked. |
+| L4 | relaxng.c | `xmlRelaxNGCleanupTree` stays inside the subtree it is given. It visited the siblings of an empty `<except>` twice for each one. |
+| L5 | schematron.c | `xmlSchematronAddPattern` accepts a pattern without a name instead of dropping its rules. |
+| L6 | parser.c, parserInternals.c, HTMLparser.c, parser.h, parserInternals.h | Start tags find duplicate attributes, and prefixes in scope, with hash tables (`xmlFirstAttr`, `xmlParserFindNs`) once there are 32 or more. Enumerated types find duplicate values the same way. Results and errors are identical. The new `xmlParserCtxt` fields are at its end. |
+| L7 | SAX2.c | Attributes are appended through a pointer to the last one, and `xmlSAX2SearchNs` finds namespaces through `ctxt->nsNodes`. |
+| L8 | parser.c, SAX2.c | Default attributes count towards the entity amplification limit, one for each input byte and always a million. Upstream 134d2ad8 counts their size instead, which ordinary DTDs can exceed. |
+| L9 | parser.c | `xmlCheckDefaultValues` checks the entities in default values when the DTD is complete, because a value can use entities that are declared after it. |
+| L10 | tree.c | `xmlNodeListGetString`, `xmlNodeListGetRawString`, and `xmlBufGetNodeContent` never expand an entity inside itself. |
+| L11 | valid.c | `xmlAddAttributeDecl` stops at the first earlier ID attribute. It reported all of them again for each new one. |
+| L12 | xmlmemory.c, xmlmemory.h | `xmlMemUsedSize` returns the memory in use as a `size_t`. `xmlMemUsed` returns an `int`, which overflows at 2 GB. |
+
 ## Skipped patches
 
 | Patch (Debian trixie unless noted) | Reason |
@@ -122,7 +152,7 @@ The upstream one-line hunk was used instead.
 | `python3-unicode-errors.patch`, `python3.13.patch` | Python bindings, not vendored |
 | `CVE-2025-32414-bug-889-v2.10.4-and-below.patch` | Python bindings only (python/libxml.c) |
 | Ubuntu `CVE-2026-74860.patch` | Python bindings only |
-| `CVE-2024-34459.patch` | xmllint only (`xmllint.c` is vendored, but it is a CLI tool and is not compiled) |
+| `CVE-2024-34459.patch` | xmllint only (`xmllint.c` is not vendored) |
 | `0035-testcatalog-Add-new-tests-for-catalog.c.patch` | Test infrastructure. It adds a test-only public API, `xmlCatalogDumpDoc`, and refactors `xmlDumpXMLCatalog` to support `testcatalog.c`. No security change. |
 | Test, result and build hunks of mixed patches | Not vendored |
 
@@ -135,6 +165,25 @@ These CVEs are known but do not affect this tree, so there is nothing to apply:
 - **CVE-2026-86141** (`xmlRegNewParserCtxt` NULL dereference): the bug was
   introduced by the CVE-2026-86137 fix. In this tree, `xmlRegNewParserCtxt`
   does not compute a string length.
+- **CVE-2026-137067, CVE-2026-137068, CVE-2026-137069, CVE-2026-137072,
+  CVE-2026-137073, and CVE-2026-137074** (`xmlTextReader`): `xmlreader.c` is
+  empty in this build, because `LIBXML_READER_ENABLED` is off.
+- **CVE-2026-137075** (`xmlBufferAddHead`): nothing calls the function.
+- **CVE-2026-137082** (a parser context reused with SAX1 and then SAX2): `src/`
+  makes a new context for each parse.
+- **CVE-2026-156182** (`xmlRegExecPushStringInternal` NULL dereference): it
+  needs an atom with a repeat count. Pattern facets, which have those, use
+  `xmlRegexpExec` instead, and content models only have 1/1. There was no
+  upstream fix as of 2026-12-24.
+
+## Removed files
+
+These 2.9.14 sources were never compiled here, so they are not vendored:
+`c14n.c`, `debugXML.c`, `DOCBparser.c`, `nanoftp.c`, `nanohttp.c`,
+`rngparser.c`, `runsuite.c`, `trio.c`, `trionan.c`, `triostr.c`,
+`xmlcatalog.c`, `xmllint.c`, and `xzlib.c`. If a feature that needs one is ever
+turned on, take the file from upstream 2.9.14 and apply its patches (#20 and #23
+for `debugXML.c`).
 
 ## Intentionally kept at pre-2.9.13 behavior
 

@@ -1,6 +1,6 @@
 // Copyright 2009, Squish Tech, LLC.
 
-#include <cassert>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -19,17 +19,14 @@
 namespace libxmljs {
 
 // ---------------------------------------------------------------------------
-// XmlNode constructor / destructor
+// Wrapper setup / destructor
 // ---------------------------------------------------------------------------
 
-XmlNode::XmlNode(xmlNode *node) : xml_obj(node), ancestor(nullptr), doc(nullptr) {
-  // nullptr is passed by concrete subclass constructors that use the C++
-  // factory pattern (New(env, node)).  In that case the subclass sets xml_obj
-  // and calls attach() manually after construction.
-  if (xml_obj == nullptr) {
-    return;
-  }
+void XmlNode::bind(void *self, xmlNode *node) {
+  self_ = self;
+  LiveObjects<XmlNode>()[self] = this;
 
+  xml_obj = node;
   xml_obj->_private = this;
 
   if ((xml_obj->doc != nullptr) && (xml_obj->doc->_private != nullptr)) {
@@ -40,23 +37,16 @@ XmlNode::XmlNode(xmlNode *node) : xml_obj(node), ancestor(nullptr), doc(nullptr)
   this->ref_wrapped_ancestor();
 }
 
-// Property key used to store the XmlNode* back-pointer on the JS object.
-static const char *kXmlNodePtrKey = "__xmlNodePtr__";
-
-void XmlNode::attach(Napi::Object wrapper) {
-  // Store a napi_external holding the XmlNode* on the JS wrapper object so
-  // that XmlNode::Unwrap(env, obj) can recover it without knowing the
-  // concrete subclass type.
-  Napi::Env env = wrapper.Env();
-  Napi::External<XmlNode> ext = Napi::External<XmlNode>::New(env, this);
-  wrapper.DefineProperty(
-      Napi::PropertyDescriptor::Value(kXmlNodePtrKey, ext, napi_default));
+XmlNode::~XmlNode() {
+  LiveObjects<XmlNode>().erase(self_);
+  release();
 }
 
-XmlNode::~XmlNode() {
+void XmlNode::release() {
   if ((this->doc != nullptr) && (this->doc->_private != nullptr)) {
     static_cast<XmlDocument *>(this->doc->_private)->Unref();
   }
+  this->doc = nullptr;
   this->unref_wrapped_ancestor();
 
   if (xml_obj == nullptr) {
@@ -68,17 +58,20 @@ XmlNode::~XmlNode() {
   if (xml_obj->_private == static_cast<XmlNode *>(this)) {
     xml_obj->_private = nullptr;
   }
-  if (xml_obj->parent == nullptr) {
-    if (get_wrapped_descendant(xml_obj) == nullptr) {
-      xmlFreeNode(xml_obj);
-    }
-  } else {
-    xmlNode *anc = get_wrapped_ancestor_or_root(xml_obj);
-    if ((anc->_private == nullptr) && (anc->parent == nullptr) &&
-        (get_wrapped_descendant(anc, xml_obj) == nullptr)) {
-      xmlFreeNode(anc);
-    }
+
+  // Free the tree this node is in if it is not part of a document and this
+  // was its last wrapper. Documents free their own DTDs.
+  xmlNode *top = (xml_obj->parent == nullptr)
+                     ? xml_obj
+                     : get_wrapped_ancestor_or_root(xml_obj);
+  if ((top->_private == nullptr) && (top->parent == nullptr) &&
+      (top->type != XML_DTD_NODE) &&
+      (get_wrapped_descendant(top, xml_obj) == nullptr)) {
+    // Even without a parent it can have siblings.
+    xmlUnlinkNode(top);
+    xmlFreeNode(top);
   }
+  xml_obj = nullptr;
 }
 
 // ---------------------------------------------------------------------------
@@ -140,27 +133,10 @@ Napi::Value XmlNode::New(Napi::Env env, xmlNode *node) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Cross-subclass unwrap helper.
-// All concrete XmlNode subclasses set xml_obj->_private = this (XmlNode*)
-// in their XmlNode base constructor.  We use napi_unwrap to ensure the JS
-// object really is one of our wrappers (it must have an internal field),
-// then read xml_obj->_private for the XmlNode*.
-// ---------------------------------------------------------------------------
-
 // static
-XmlNode *XmlNode::Unwrap(Napi::Env /*env*/, Napi::Object obj) {
-  // Each concrete subclass constructor calls XmlNode::attach(info.This())
-  // which stores a napi_external containing the XmlNode* as a property named
-  // kXmlNodePtrKey on the JS object.  We read it back here.
-  if (!obj.Has(kXmlNodePtrKey)) {
-    return nullptr;
-  }
-  Napi::Value val = obj.Get(kXmlNodePtrKey);
-  if (!val.IsExternal()) {
-    return nullptr;
-  }
-  return val.As<Napi::External<XmlNode>>().Data();
+XmlNode *XmlNode::Unwrap(Napi::Value value) {
+  XmlNode *node = UnwrapArg<XmlNode>(value);
+  return ((node != nullptr) && (node->xml_obj != nullptr)) ? node : nullptr;
 }
 
 // ---------------------------------------------------------------------------
@@ -185,167 +161,40 @@ xmlNode *XmlNode::get_wrapped_ancestor_or_root(xmlNode *xml_obj) {
              : xml_obj;
 }
 
-/*
- * Search linked list for a JS wrapper, ignoring the given node.
- */
-static xmlAttr *get_wrapped_attr_in_list(xmlAttr *xml_obj, void *skip_xml_obj) {
-  xmlAttr *wrapped_attr = nullptr;
-  while (xml_obj != nullptr) {
-    if ((xml_obj != skip_xml_obj) && (xml_obj->_private != nullptr)) {
-      wrapped_attr = xml_obj;
-      xml_obj = nullptr;
-    } else {
-      xml_obj = xml_obj->next;
-    }
+// The node after `cur` in document order within the subtree of `top`. Not
+// recursive, because trees can be deeper than the stack allows.
+static xmlNode *next_in_tree(xmlNode *top, xmlNode *cur) {
+  // An entity reference's children belong to the DTD.
+  if ((cur->children != nullptr) && (cur->type != XML_ENTITY_REF_NODE)) {
+    return cur->children;
   }
-  return wrapped_attr;
-}
-
-static xmlNs *get_wrapped_ns_in_list(xmlNs *xml_obj, void *skip_xml_obj) {
-  xmlNs *wrapped_ns = nullptr;
-  while (xml_obj != nullptr) {
-    if ((xml_obj != skip_xml_obj) && (xml_obj->_private != nullptr)) {
-      wrapped_ns = xml_obj;
-      xml_obj = nullptr;
-    } else {
-      xml_obj = xml_obj->next;
-    }
+  while ((cur != top) && (cur->next == nullptr)) {
+    cur = cur->parent;
   }
-  return wrapped_ns;
-}
-
-// Forward declaration.
-static xmlNode *get_wrapped_node_in_children(xmlNode *xml_obj, xmlNode *skip_xml_obj);
-
-/*
- * Search document for a JS wrapper, ignoring the given node.
- * Based on xmlFreeDoc.
- */
-static xmlNode *get_wrapped_node_in_document(xmlDoc *xml_obj, xmlNode *skip_xml_obj) {
-  xmlNode *wrapped_node = nullptr;
-  if ((xml_obj->extSubset != nullptr) && (xml_obj->extSubset->_private != nullptr) &&
-      (static_cast<void *>(xml_obj->extSubset) != skip_xml_obj)) {
-    wrapped_node = reinterpret_cast<xmlNode *>(xml_obj->extSubset);
-  }
-  if ((wrapped_node == nullptr) && (xml_obj->intSubset != nullptr) &&
-      (xml_obj->intSubset->_private != nullptr) &&
-      (static_cast<void *>(xml_obj->intSubset) != skip_xml_obj)) {
-    wrapped_node = reinterpret_cast<xmlNode *>(xml_obj->intSubset);
-  }
-  if ((wrapped_node == nullptr) && (xml_obj->children != nullptr)) {
-    wrapped_node = get_wrapped_node_in_children(xml_obj->children, skip_xml_obj);
-  }
-  if ((wrapped_node == nullptr) && (xml_obj->oldNs != nullptr)) {
-    wrapped_node = reinterpret_cast<xmlNode *>(
-        get_wrapped_ns_in_list(xml_obj->oldNs, skip_xml_obj));
-  }
-  return wrapped_node;
+  return (cur == top) ? nullptr : cur->next;
 }
 
 /*
- * Search children of a node for a JS wrapper, ignoring the given node.
- * Based on xmlFreeNodeList.
- */
-static xmlNode *get_wrapped_node_in_children(xmlNode *xml_obj, xmlNode *skip_xml_obj) {
-  xmlNode *wrapped_node = nullptr;
-
-  if (xml_obj->type == XML_NAMESPACE_DECL) {
-    return reinterpret_cast<xmlNode *>(get_wrapped_ns_in_list(
-        reinterpret_cast<xmlNs *>(xml_obj), skip_xml_obj));
-  }
-
-  if ((xml_obj->type == XML_DOCUMENT_NODE) ||
-#ifdef LIBXML_DOCB_ENABLED
-      (xml_obj->type == XML_DOCB_DOCUMENT_NODE) ||
-#endif
-      (xml_obj->type == XML_HTML_DOCUMENT_NODE)) {
-    return get_wrapped_node_in_document(reinterpret_cast<xmlDoc *>(xml_obj),
-                                        skip_xml_obj);
-  }
-
-  xmlNode *next;
-  while (xml_obj != nullptr) {
-    next = xml_obj->next;
-
-    if ((xml_obj != skip_xml_obj) && (xml_obj->_private != nullptr)) {
-      wrapped_node = xml_obj;
-    } else {
-      if ((xml_obj->children != nullptr) &&
-          (xml_obj->type != XML_ENTITY_REF_NODE)) {
-        wrapped_node = get_wrapped_node_in_children(xml_obj->children, skip_xml_obj);
-      }
-
-      if ((wrapped_node == nullptr) &&
-          ((xml_obj->type == XML_ELEMENT_NODE) ||
-           (xml_obj->type == XML_XINCLUDE_START) ||
-           (xml_obj->type == XML_XINCLUDE_END))) {
-
-        if ((wrapped_node == nullptr) && (xml_obj->properties != nullptr)) {
-          wrapped_node = reinterpret_cast<xmlNode *>(
-              get_wrapped_attr_in_list(xml_obj->properties, skip_xml_obj));
-        }
-
-        if ((wrapped_node == nullptr) && (xml_obj->nsDef != nullptr)) {
-          wrapped_node = reinterpret_cast<xmlNode *>(
-              get_wrapped_ns_in_list(xml_obj->nsDef, skip_xml_obj));
-        }
-      }
-    }
-
-    if (wrapped_node != nullptr) {
-      break;
-    }
-
-    xml_obj = next;
-  }
-
-  return wrapped_node;
-}
-
-/*
- * Search descendants of a node for a JS wrapper, optionally ignoring a node.
- * Based on xmlFreeNode.
+ * Search the descendants of a node, and their attributes, for a JS wrapper,
+ * optionally ignoring a node.
  */
 // static
-xmlNode *XmlNode::get_wrapped_descendant(xmlNode *xml_obj, xmlNode *skip_xml_obj) {
-  xmlNode *wrapped_descendant = nullptr;
-
-  if (xml_obj->type == XML_DTD_NODE) {
-    return (xml_obj->children == nullptr)
-               ? nullptr
-               : get_wrapped_node_in_children(xml_obj->children, skip_xml_obj);
-  }
-
-  if (xml_obj->type == XML_NAMESPACE_DECL) {
-    return nullptr;
-  }
-
-  if (xml_obj->type == XML_ATTRIBUTE_NODE) {
-    return (xml_obj->children == nullptr)
-               ? nullptr
-               : get_wrapped_node_in_children(xml_obj->children, skip_xml_obj);
-  }
-
-  if ((xml_obj->children != nullptr) && (xml_obj->type != XML_ENTITY_REF_NODE)) {
-    wrapped_descendant = get_wrapped_node_in_children(xml_obj->children, skip_xml_obj);
-  }
-
-  if ((xml_obj->type == XML_ELEMENT_NODE) ||
-      (xml_obj->type == XML_XINCLUDE_START) ||
-      (xml_obj->type == XML_XINCLUDE_END)) {
-
-    if ((wrapped_descendant == nullptr) && (xml_obj->properties != nullptr)) {
-      wrapped_descendant = reinterpret_cast<xmlNode *>(
-          get_wrapped_attr_in_list(xml_obj->properties, skip_xml_obj));
+xmlNode *XmlNode::get_wrapped_descendant(xmlNode *top, xmlNode *skip) {
+  for (xmlNode *cur = top; cur != nullptr; cur = next_in_tree(top, cur)) {
+    if ((cur != top) && (cur != skip) && (cur->_private != nullptr)) {
+      return cur;
     }
-
-    if ((wrapped_descendant == nullptr) && (xml_obj->nsDef != nullptr)) {
-      wrapped_descendant = reinterpret_cast<xmlNode *>(
-          get_wrapped_ns_in_list(xml_obj->nsDef, skip_xml_obj));
+    if (!has_element_fields(cur)) {
+      continue;
+    }
+    for (xmlAttr *attr = cur->properties; attr != nullptr; attr = attr->next) {
+      xmlNode *node = reinterpret_cast<xmlNode *>(attr);
+      if ((node != skip) && (node->_private != nullptr)) {
+        return node;
+      }
     }
   }
-
-  return wrapped_descendant;
+  return nullptr;
 }
 
 // ---------------------------------------------------------------------------
@@ -353,22 +202,28 @@ xmlNode *XmlNode::get_wrapped_descendant(xmlNode *xml_obj, xmlNode *skip_xml_obj
 // ---------------------------------------------------------------------------
 
 xmlNode *XmlNode::get_wrapped_ancestor() {
-  xmlNode *anc = get_wrapped_ancestor_or_root(xml_obj);
-  return ((xml_obj == anc) || (anc->_private == nullptr)) ? nullptr : anc;
+  for (;;) {
+    xmlNode *anc = get_wrapped_ancestor_or_root(xml_obj);
+    if ((xml_obj == anc) || (anc->_private == nullptr)) {
+      return nullptr;
+    }
+    // A wrapper that is already collected cannot be referenced; live_wrapper()
+    // detaches it, so the next pass looks further up.
+    if (live_wrapper(anc) != nullptr) {
+      return anc;
+    }
+  }
 }
 
 void XmlNode::ref_wrapped_ancestor() {
   xmlNode *anc = this->get_wrapped_ancestor();
-
-  // If our closest wrapped ancestor has changed, release the old ref first.
-  if (anc != this->ancestor) {
-    this->unref_wrapped_ancestor();
-    this->ancestor = anc;
+  if (anc == this->ancestor) {
+    return;
   }
-
-  if (this->ancestor != nullptr) {
-    XmlNode *node = static_cast<XmlNode *>(this->ancestor->_private);
-    node->Ref_();
+  this->unref_wrapped_ancestor();
+  this->ancestor = anc;
+  if (anc != nullptr) {
+    static_cast<XmlNode *>(anc->_private)->Ref_();
   }
 }
 
@@ -406,12 +261,161 @@ Napi::Value XmlNode::get_namespace(Napi::Env env) {
   return XmlNamespace::New(env, xml_obj->ns);
 }
 
-bool XmlNode::set_namespace(xmlNs *ns) {
-  if (!has_ns_field(xml_obj)) {
+// Call visit(element, ns) for every namespace pointer in the subtree of `top`,
+// which may be an attribute.
+template <typename Visit>
+static void for_each_namespace(xmlNode *top, Visit visit) {
+  if (top->type == XML_ATTRIBUTE_NODE) {
+    if (top->ns != nullptr) {
+      visit(top->parent, top->ns);
+    }
+    return;
+  }
+  for (xmlNode *cur = top; cur != nullptr; cur = next_in_tree(top, cur)) {
+    if (!has_element_fields(cur)) {
+      continue;
+    }
+    if (cur->ns != nullptr) {
+      visit(cur, cur->ns);
+    }
+    for (xmlAttr *attr = cur->properties; attr != nullptr; attr = attr->next) {
+      if (attr->ns != nullptr) {
+        visit(cur, attr->ns);
+      }
+    }
+  }
+}
+
+// A copy of `ns` that lives as long as the document, in the list libxml2
+// keeps for that. The list starts with the predefined `xml` namespace.
+// shortcut: linear search, fine until a document sheds nodes with thousands
+// of different namespaces.
+static xmlNs *document_namespace(xmlDoc *doc, const xmlNs *ns) {
+  xmlNs *cur = xmlSearchNs(doc, reinterpret_cast<xmlNode *>(doc),
+                           reinterpret_cast<const xmlChar *>("xml"));
+  if (cur == nullptr) {
+    return nullptr;
+  }
+  for (;; cur = cur->next) {
+    if (xmlStrEqual(cur->prefix, ns->prefix) &&
+        xmlStrEqual(cur->href, ns->href)) {
+      return cur;
+    }
+    if (cur->next == nullptr) {
+      return cur->next = xmlNewNs(nullptr, ns->href, ns->prefix);
+    }
+  }
+}
+
+// The declaration of `ns` in scope at `elem`, declaring it there if needed.
+static xmlNs *scoped_namespace(xmlNode *elem, xmlNs *ns) {
+  const std::string base =
+      ns->prefix ? reinterpret_cast<const char *>(ns->prefix) : "ns";
+  std::string made_up;
+  const xmlChar *prefix = ns->prefix;
+  for (int i = 1;; i++) {
+    xmlNs *found = xmlSearchNs(elem->doc, elem, prefix);
+    if ((found != nullptr) && xmlStrEqual(found->href, ns->href)) {
+      return found;
+    }
+    // XInclude markers cannot hold declarations.
+    xmlNs *added = xmlNewNs(elem, ns->href, prefix);
+    if ((added != nullptr) || (found == nullptr) ||
+        (elem->type != XML_ELEMENT_NODE)) {
+      return (added != nullptr) ? added : ns;
+    }
+    // `elem` itself binds this prefix to something else.
+    made_up = base + std::to_string(i);
+    prefix = reinterpret_cast<const xmlChar *>(made_up.c_str());
+  }
+}
+
+static bool is_in_document(const xmlNode *node) {
+  while (node->parent != nullptr) {
+    node = node->parent;
+  }
+  return node == reinterpret_cast<const xmlNode *>(node->doc);
+}
+
+// Call before `node` is unlinked. An XInclude end marker uses the namespace
+// declared on its start marker, which may now be freed first.
+static void release_end_marker(xmlNode *node) {
+  if (node->type != XML_XINCLUDE_START) {
+    return;
+  }
+  for (xmlNode *cur = node->next; cur != nullptr; cur = cur->next) {
+    for (xmlNs *ns = node->nsDef; ns != nullptr; ns = ns->next) {
+      if ((cur->type == XML_XINCLUDE_END) && (cur->ns == ns)) {
+        cur->ns = document_namespace(node->doc, ns);
+      }
+    }
+  }
+}
+
+// Call after `node` was unlinked from `parent`. Namespaces declared on its old
+// ancestors may be freed before it is, so use copies the document owns. They
+// have no declaration in the subtree until reconcile_namespaces() runs.
+static void detach_namespaces(xmlNode *node, const xmlNode *parent) {
+  std::vector<const xmlNs *> outer;
+  for (; parent != nullptr; parent = parent->parent) {
+    if (has_element_fields(parent)) {
+      for (xmlNs *ns = parent->nsDef; ns != nullptr; ns = ns->next) {
+        outer.push_back(ns);
+      }
+    }
+  }
+  if (outer.empty()) {
+    return;
+  }
+  for_each_namespace(node, [&](xmlNode *, xmlNs *&ns) {
+    if (std::find(outer.begin(), outer.end(), ns) != outer.end()) {
+      ns = document_namespace(node->doc, ns);
+    }
+  });
+}
+
+// static
+void XmlNode::unlink(xmlNode *node) {
+  const xmlNode *parent = node->parent;
+  release_end_marker(node);
+  xmlUnlinkNode(node);
+  detach_namespaces(node, parent);
+}
+
+// static
+void XmlNode::reconcile_namespaces(xmlNode *top) {
+  // Only namespaces that detach_namespaces() moved to the document's list can
+  // be out of scope. The first entry is `xml`, which always is in scope.
+  xmlNs *moved = top->doc->oldNs ? top->doc->oldNs->next : nullptr;
+  // A tree outside the document is left for when it is put into one, so that
+  // building it first does not add declarations its final place already has.
+  if ((moved == nullptr) || !is_in_document(top)) {
+    return;
+  }
+  for_each_namespace(top, [&](xmlNode *elem, xmlNs *&ns) {
+    for (xmlNs *cur = moved; cur != nullptr; cur = cur->next) {
+      if (cur == ns) {
+        ns = scoped_namespace(elem, ns);
+        return;
+      }
+    }
+  });
+}
+
+bool XmlNode::set_namespace(const xmlNs *ns) {
+  if (!has_element_fields(xml_obj)) {
     return false;
   }
-  xmlSetNs(xml_obj, ns);
-  return xml_obj->ns == ns;
+  xmlNs *in_scope = xmlSearchNs(xml_obj->doc, xml_obj, ns->prefix);
+  if (in_scope != ns) {
+    // Declared elsewhere, so it may be freed before this node is.
+    in_scope = document_namespace(xml_obj->doc, ns);
+    if ((in_scope != nullptr) && is_in_document(xml_obj)) {
+      in_scope = scoped_namespace(xml_obj, in_scope);
+    }
+  }
+  xml_obj->ns = in_scope;
+  return in_scope != nullptr;
 }
 
 xmlNs *XmlNode::find_namespace(const char *search_str) {
@@ -539,33 +543,36 @@ bool XmlNode::remove() {
     return false;
   }
   this->unref_wrapped_ancestor();
-  xmlUnlinkNode(xml_obj);
+  unlink(xml_obj);
   return true;
 }
 
-void XmlNode::add_child(xmlNode *child) {
-  xmlAddChild(xml_obj, child);
-}
-
-void XmlNode::add_prev_sibling(xmlNode *node) {
-  xmlAddPrevSibling(xml_obj, node);
-}
-
-void XmlNode::add_next_sibling(xmlNode *node) {
-  xmlAddNextSibling(xml_obj, node);
-}
-
-xmlNode *XmlNode::import_node(xmlNode *node) {
+xmlNode *XmlNode::import_node(Napi::Env env, xmlNode *node) {
   if (!is_tree_node(node) && (node->type != XML_ATTRIBUTE_NODE)) {
+    Napi::Error::New(env, "This node type cannot be moved or copied")
+        .ThrowAsJavaScriptException();
     return nullptr;
   }
-  if (xml_obj->doc == node->doc) {
-    if ((node->parent != nullptr) && (node->_private != nullptr)) {
-      static_cast<XmlNode *>(node->_private)->remove();
+  // Refuse to make the tree circular. A childless node cannot contain this
+  // one. An entity's content could, through a reference to that entity.
+  for (xmlNode *cur = xml_obj; cur != nullptr;
+       cur = node->children ? cur->parent : nullptr) {
+    if ((cur == node) || (cur->type == XML_ENTITY_DECL)) {
+      Napi::Error::New(env, "Cannot put a node inside itself")
+          .ThrowAsJavaScriptException();
+      return nullptr;
     }
+  }
+  if (xml_obj->doc == node->doc) {
+    static_cast<XmlNode *>(node->_private)->remove();
     return node;
   }
-  return xmlDocCopyNode(node, xml_obj->doc, 1);
+  xmlNode *copy = xmlDocCopyNode(node, xml_obj->doc, 1);
+  if (copy == nullptr) {
+    Napi::Error::New(env, "Failed to copy node to new Document.")
+        .ThrowAsJavaScriptException();
+  }
+  return copy;
 }
 
 Napi::Value XmlNode::get_type(Napi::Env env) {
@@ -601,11 +608,11 @@ Napi::Value XmlNode::get_type(Napi::Env env) {
 // or a concrete method that calls the corresponding XmlNode method.
 // ---------------------------------------------------------------------------
 
-Napi::Value XmlNode::Doc_Method(const Napi::CallbackInfo& info) {
+Napi::Value XmlNode::Doc(const Napi::CallbackInfo& info) {
   return get_doc(info.Env());
 }
 
-Napi::Value XmlNode::Namespace_Method(const Napi::CallbackInfo& info) {
+Napi::Value XmlNode::Namespace(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
   // namespace() — get the node's current namespace
@@ -618,26 +625,20 @@ Napi::Value XmlNode::Namespace_Method(const Napi::CallbackInfo& info) {
     return remove_namespace(env);
   }
 
-  XmlNamespace *ns = nullptr;
+  const xmlNs *ns = nullptr;
 
   // namespace(nsObj) — an XmlNamespace JS object was provided
-  if (info[0].IsObject() &&
-      info[0].As<Napi::Object>().InstanceOf(XmlNamespace::constructor(env).Value())) {
-    ns = Napi::ObjectWrap<XmlNamespace>::Unwrap(info[0].As<Napi::Object>());
+  if (XmlNamespace *given = UnwrapArg<XmlNamespace>(info[0])) {
+    ns = given->xml_obj;
   }
 
   // namespace(href) or namespace(prefix, href) — search existing namespaces
   if (info[0].IsString()) {
-    std::string ns_to_find = info[0].As<Napi::String>().Utf8Value();
-    xmlNs *found_ns = find_namespace(ns_to_find.c_str());
-    if (found_ns) {
-      Napi::Object existing = XmlNamespace::New(env, found_ns);
-      ns = XmlNamespace::Unwrap(existing);
-    }
+    ns = find_namespace(info[0].As<Napi::String>().Utf8Value().c_str());
   }
 
   // Namespace not found — create a new one attached to this node.
-  if (!ns) {
+  if (ns == nullptr) {
     // The href is the last argument in both the one- and two-argument forms.
     // XmlNamespace's constructor requires it to be a string; reject anything
     // else here so the caller gets a useful message naming the argument,
@@ -648,33 +649,18 @@ Napi::Value XmlNode::Namespace_Method(const Napi::CallbackInfo& info) {
           .ThrowAsJavaScriptException();
       return env.Null();
     }
+    Napi::Value prefix = info.Length() == 1 ? env.Null() : info[0];
 
-    std::vector<napi_value> argv;
-    argv.push_back(Value_());  // the JS object for this node
-
-    if (info.Length() == 1) {
-      argv.push_back(env.Null());
-      argv.push_back(info[0]);
-    } else {
-      argv.push_back(info[0]);
-      argv.push_back(info[1]);
-    }
-
-    Napi::Object new_ns = XmlNamespace::constructor(env).New(argv);
-
-    // This addon is built with NAPI_DISABLE_CPP_EXCEPTIONS, so a throwing
-    // constructor does not unwind — it returns with a JS exception pending.
-    // Unwrapping the half-constructed object in that state aborts the
-    // process, so bail out and let the pending exception surface.
-    if (env.IsExceptionPending()) {
+    // A throwing constructor returns with a JS exception pending.
+    XmlNamespace *created = UnwrapArg<XmlNamespace>(
+        XmlNamespace::constructor(env).New({Value_(), prefix, href}));
+    if (env.IsExceptionPending() || (created == nullptr)) {
       return env.Null();
     }
-
-    ns = XmlNamespace::Unwrap(new_ns);
+    ns = created->xml_obj;
   }
 
-  if ((ns == nullptr) || (ns->xml_obj == nullptr) ||
-      !set_namespace(ns->xml_obj)) {
+  if (!set_namespace(ns)) {
     Napi::Error::New(env, "Cannot set a namespace on this node")
         .ThrowAsJavaScriptException();
     return env.Null();
@@ -682,7 +668,7 @@ Napi::Value XmlNode::Namespace_Method(const Napi::CallbackInfo& info) {
   return Value_();
 }
 
-Napi::Value XmlNode::Namespaces_Method(const Napi::CallbackInfo& info) {
+Napi::Value XmlNode::Namespaces(const Napi::CallbackInfo& info) {
   // Treat only a literal `true` as requesting local-only namespaces.
   if ((info.Length() == 0) || !info[0].IsBoolean() ||
       !info[0].As<Napi::Boolean>().Value()) {
@@ -691,87 +677,81 @@ Napi::Value XmlNode::Namespaces_Method(const Napi::CallbackInfo& info) {
   return get_local_namespaces(info.Env());
 }
 
-Napi::Value XmlNode::Parent_Method(const Napi::CallbackInfo& info) {
+Napi::Value XmlNode::Parent(const Napi::CallbackInfo& info) {
   return get_parent(info.Env());
 }
 
-Napi::Value XmlNode::PrevSibling_Method(const Napi::CallbackInfo& info) {
+Napi::Value XmlNode::PrevSibling(const Napi::CallbackInfo& info) {
   return get_prev_sibling(info.Env());
 }
 
-Napi::Value XmlNode::NextSibling_Method(const Napi::CallbackInfo& info) {
+Napi::Value XmlNode::NextSibling(const Napi::CallbackInfo& info) {
   return get_next_sibling(info.Env());
 }
 
-Napi::Value XmlNode::LineNumber_Method(const Napi::CallbackInfo& info) {
+Napi::Value XmlNode::LineNumber(const Napi::CallbackInfo& info) {
   return get_line_number(info.Env());
 }
 
-Napi::Value XmlNode::Type_Method(const Napi::CallbackInfo& info) {
+Napi::Value XmlNode::Type(const Napi::CallbackInfo& info) {
   return get_type(info.Env());
 }
 
-Napi::Value XmlNode::ToString_Method(const Napi::CallbackInfo& info) {
-  Napi::Env env = info.Env();
-  int options = 0;
+bool ReadSaveOptions(Napi::Object obj, int &options) {
+  auto is = [&](const char *name, bool expected) {
+    Napi::Value value = obj.Get(name);
+    return value.IsBoolean() && (value.As<Napi::Boolean>().Value() == expected);
+  };
 
-  if (info.Length() > 0) {
-    if (info[0].IsBoolean()) {
-      if (info[0].As<Napi::Boolean>().Value()) {
-        options |= XML_SAVE_FORMAT;
-      }
-    } else if (info[0].IsObject()) {
-      Napi::Object obj = info[0].As<Napi::Object>();
-
-      // drop the XML declaration
-      Napi::Value declarationVal = obj.Get("declaration");
-      if (declarationVal.IsBoolean() &&
-          !declarationVal.As<Napi::Boolean>().Value()) {
-        options |= XML_SAVE_NO_DECL;
-      }
-
-      // format output
-      Napi::Value formatVal = obj.Get("format");
-      if (formatVal.IsBoolean() &&
-          formatVal.As<Napi::Boolean>().Value()) {
-        options |= XML_SAVE_FORMAT;
-      }
-
-      // no empty tags (only XML)
-      Napi::Value selfCloseVal = obj.Get("selfCloseEmpty");
-      if (selfCloseVal.IsBoolean() &&
-          !selfCloseVal.As<Napi::Boolean>().Value()) {
-        options |= XML_SAVE_NO_EMPTY;
-      }
-
-      // non-significant whitespace
-      Napi::Value whitespaceVal = obj.Get("whitespace");
-      if (whitespaceVal.IsBoolean() &&
-          whitespaceVal.As<Napi::Boolean>().Value()) {
-        options |= XML_SAVE_WSNONSIG;
-      }
-
-      Napi::Value typeVal = obj.Get("type");
-      if (typeVal.IsString()) {
-        std::string type_str = typeVal.As<Napi::String>().Utf8Value();
-        if (type_str == "XML" || type_str == "xml") {
-          options |= XML_SAVE_AS_XML;
-        } else if (type_str == "HTML" || type_str == "html") {
-          options |= XML_SAVE_AS_HTML;
-          if ((options & XML_SAVE_FORMAT) && !(options & XML_SAVE_XHTML)) {
-            options |= XML_SAVE_XHTML;
-          }
-        } else if (type_str == "XHTML" || type_str == "xhtml") {
-          options |= XML_SAVE_XHTML;
-        }
-      }
-    }
+  // drop the XML declaration
+  if (is("declaration", false)) {
+    options |= XML_SAVE_NO_DECL;
+  }
+  if (is("format", true)) {
+    options |= XML_SAVE_FORMAT;
+  }
+  // no empty tags (only XML): <title></title> instead of <title/>
+  if (is("selfCloseEmpty", false)) {
+    options |= XML_SAVE_NO_EMPTY;
+  }
+  // format with non-significant whitespace
+  if (is("whitespace", true)) {
+    options |= XML_SAVE_WSNONSIG;
   }
 
-  return to_string(env, options);
+  Napi::Value typeVal = obj.Get("type");
+  if (typeVal.IsString()) {
+    std::string type = typeVal.As<Napi::String>().Utf8Value();
+    if (type == "XML" || type == "xml") {
+      options |= XML_SAVE_AS_XML; // force XML serialization on HTML doc
+    } else if (type == "HTML" || type == "html") {
+      options |= XML_SAVE_AS_HTML; // force HTML serialization on XML doc
+      // The HTML serializer only formats HTML documents' nodes, so formatted
+      // output of an XML document has to use the XHTML one.
+      if (options & XML_SAVE_FORMAT) {
+        options |= XML_SAVE_XHTML;
+      }
+    } else if (type == "XHTML" || type == "xhtml") {
+      options |= XML_SAVE_XHTML; // force XHTML serialization
+    }
+  }
+  return !obj.Env().IsExceptionPending();
 }
 
-Napi::Value XmlNode::Remove_Method(const Napi::CallbackInfo& info) {
+Napi::Value XmlNode::ToString(const Napi::CallbackInfo& info) {
+  int options = 0;
+  if (info[0].IsBoolean()) {
+    if (info[0].As<Napi::Boolean>().Value()) {
+      options |= XML_SAVE_FORMAT;
+    }
+  } else if (info[0].IsObject() &&
+             !ReadSaveOptions(info[0].As<Napi::Object>(), options)) {
+    return info.Env().Null();
+  }
+  return to_string(info.Env(), options);
+}
+
+Napi::Value XmlNode::Remove(const Napi::CallbackInfo& info) {
   if (!remove()) {
     Napi::Error::New(info.Env(), "This node type cannot be removed")
         .ThrowAsJavaScriptException();
@@ -780,12 +760,125 @@ Napi::Value XmlNode::Remove_Method(const Napi::CallbackInfo& info) {
   return Value_();
 }
 
-Napi::Value XmlNode::Clone_Method(const Napi::CallbackInfo& info) {
+Napi::Value XmlNode::Clone(const Napi::CallbackInfo& info) {
   bool recurse = true;
   if (info.Length() == 1 && info[0].IsBoolean()) {
     recurse = info[0].As<Napi::Boolean>().Value();
   }
   return clone(info.Env(), recurse);
+}
+
+// libxml2 merges adjacent text nodes when inserting a sibling and frees the
+// inserted node. Mirror its rules so add_sibling() can insert a copy instead
+// and keep the caller's JS text node valid.
+static bool sibling_will_merge(xmlNode *cur, xmlNode *elem, bool prev) {
+  if (elem->type != XML_TEXT_NODE) {
+    return false;
+  }
+  if (cur->type == XML_TEXT_NODE) {
+    return true;
+  }
+  xmlNode *neighbour = prev ? cur->prev : cur->next;
+  return (neighbour != nullptr) && (neighbour->type == XML_TEXT_NODE) &&
+         (neighbour->name == cur->name);
+}
+
+Napi::Value XmlNode::add_sibling(const Napi::CallbackInfo& info, bool prev) {
+  Napi::Env env = info.Env();
+
+  if (!is_tree_node(xml_obj)) {
+    Napi::Error::New(env, "Cannot add nodes to this node type")
+        .ThrowAsJavaScriptException();
+    return env.Null();
+  }
+  XmlNode *sibling = Unwrap(info[0]);
+  if ((sibling == nullptr) || (sibling->xml_obj->type == XML_ATTRIBUTE_NODE)) {
+    Napi::TypeError::New(env, "argument must be an XmlNode")
+        .ThrowAsJavaScriptException();
+    return env.Null();
+  }
+  if (sibling == this) {
+    return info[0];
+  }
+
+  xmlNode *node = import_node(env, sibling->xml_obj);
+  if (node == nullptr) {
+    return env.Null();
+  }
+  const bool copied = node != sibling->xml_obj;
+  const bool merges = sibling_will_merge(xml_obj, node, prev);
+  if (merges && !copied) {
+    // merged sibling will be freed, so ensure we operate on a copy
+    node = xmlCopyNode(node, 0);
+  }
+
+  node = prev ? xmlAddPrevSibling(xml_obj, node)
+              : xmlAddNextSibling(xml_obj, node);
+  if (!merges) {
+    reconcile_namespaces(node);
+  }
+  if (copied) {
+    return New(env, node);
+  }
+  sibling->ref_wrapped_ancestor();
+  return info[0];
+}
+
+Napi::Value XmlNode::AddPrevSibling(const Napi::CallbackInfo& info) {
+  return add_sibling(info, true);
+}
+
+Napi::Value XmlNode::AddNextSibling(const Napi::CallbackInfo& info) {
+  return add_sibling(info, false);
+}
+
+Napi::Value XmlNode::Replace(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+
+  if (!is_tree_node(xml_obj)) {
+    Napi::Error::New(env, "Cannot replace this node type")
+        .ThrowAsJavaScriptException();
+    return env.Null();
+  }
+  XmlNode *other = Unwrap(info[0]);
+  if (!info[0].IsString() &&
+      ((other == nullptr) || (other->xml_obj->type == XML_ATTRIBUTE_NODE))) {
+    Napi::TypeError::New(env, "argument must be a string or XmlNode")
+        .ThrowAsJavaScriptException();
+    return env.Null();
+  }
+  // A node without a parent has no place to give to the replacement.
+  if ((other == this) || (xml_obj->parent == nullptr)) {
+    return info[0];
+  }
+
+  xmlNode *node;
+  if (other == nullptr) {
+    std::string content = info[0].As<Napi::String>().Utf8Value();
+    node = xmlNewDocText(xml_obj->doc,
+                         reinterpret_cast<const xmlChar *>(content.c_str()));
+  } else {
+    node = import_node(env, other->xml_obj);
+  }
+  if (node == nullptr) {
+    return env.Null();
+  }
+
+  const xmlNode *parent = xml_obj->parent;
+  this->unref_wrapped_ancestor();
+  release_end_marker(xml_obj);
+  xmlReplaceNode(xml_obj, node);
+  detach_namespaces(xml_obj, parent);
+  reconcile_namespaces(node);
+
+  if (other == nullptr) {
+    return info[0];
+  }
+  if (node != other->xml_obj) {
+    return New(env, node);
+  }
+  other->ref_wrapped_ancestor();
+  return info[0];
 }
 
 } // namespace libxmljs

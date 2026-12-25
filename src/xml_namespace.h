@@ -9,9 +9,9 @@ namespace libxmljs {
 
 class XmlNamespace : public Napi::ObjectWrap<XmlNamespace> {
 public:
+  // Normally a declaration in a document. Once libxml2 frees that, a copy
+  // owned by this wrapper.
   xmlNs *xml_obj;
-
-  xmlDoc *context; // reference-managed context
 
   static Napi::FunctionReference &constructor(Napi::Env env);
 
@@ -23,6 +23,9 @@ public:
 
   // Called after construction via constructor.New({}) to bind the native pointer
   void initFromNative(xmlNs *ns);
+
+  // Called just before libxml2 frees xml_obj.
+  void keep_copy();
 
   static void Init(Napi::Env env, Napi::Object exports);
 

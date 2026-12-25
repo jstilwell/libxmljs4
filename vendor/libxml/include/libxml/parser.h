@@ -315,6 +315,13 @@ struct _xmlParserCtxt {
 
     int                input_id;      /* we need to label inputs */
     unsigned long      sizeentcopy;   /* volume of entity copy */
+
+    /* libxmljs4: see xmlParserFindNs() and xmlSAX2SearchNs() */
+    int               *nsHash;        /* chains over the entries of nsTab */
+    int                nsHashSize;    /* the number of chains */
+    int                nsHashNr;      /* how many entries are in a chain */
+    xmlNsPtr          *nsNodes;       /* the tree's node for each entry */
+    int                nsNodesMax;    /* the size of nsNodes */
 };
 
 /**

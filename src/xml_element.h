@@ -23,7 +23,6 @@ public:
   Napi::Object Value_() override { return Napi::ObjectWrap<XmlElement>::Value(); }
   void Ref_() override { Napi::ObjectWrap<XmlElement>::Ref(); }
   void Unref_() override { Napi::ObjectWrap<XmlElement>::Unref(); }
-  int refs_() override { return 0; } // placeholder
 
   // Own methods
   Napi::Value Name(const Napi::CallbackInfo& info);
@@ -38,22 +37,6 @@ public:
   Napi::Value AddCData(const Napi::CallbackInfo& info);
   Napi::Value NextElement(const Napi::CallbackInfo& info);
   Napi::Value PrevElement(const Napi::CallbackInfo& info);
-  Napi::Value AddPrevSibling(const Napi::CallbackInfo& info);
-  Napi::Value AddNextSibling(const Napi::CallbackInfo& info);
-  Napi::Value Replace(const Napi::CallbackInfo& info);
-
-  // Delegated from XmlNode base
-  Napi::Value Doc(const Napi::CallbackInfo& i) { return Doc_Method(i); }
-  Napi::Value Namespace(const Napi::CallbackInfo& i) { return Namespace_Method(i); }
-  Napi::Value Namespaces(const Napi::CallbackInfo& i) { return Namespaces_Method(i); }
-  Napi::Value Parent(const Napi::CallbackInfo& i) { return Parent_Method(i); }
-  Napi::Value PrevSibling(const Napi::CallbackInfo& i) { return PrevSibling_Method(i); }
-  Napi::Value NextSibling(const Napi::CallbackInfo& i) { return NextSibling_Method(i); }
-  Napi::Value LineNumber(const Napi::CallbackInfo& i) { return LineNumber_Method(i); }
-  Napi::Value Type(const Napi::CallbackInfo& i) { return Type_Method(i); }
-  Napi::Value ToString(const Napi::CallbackInfo& i) { return ToString_Method(i); }
-  Napi::Value Remove(const Napi::CallbackInfo& i) { return Remove_Method(i); }
-  Napi::Value Clone(const Napi::CallbackInfo& i) { return Clone_Method(i); }
 
 private:
   // helper methods (take Napi::Env)
@@ -72,8 +55,6 @@ private:
   Napi::Value get_content(Napi::Env env);
   Napi::Value get_next_element(Napi::Env env);
   Napi::Value get_prev_element(Napi::Env env);
-  void replace_element(xmlNode *element);
-  void replace_text(const char *content);
   bool child_will_merge(xmlNode *child);
 };
 

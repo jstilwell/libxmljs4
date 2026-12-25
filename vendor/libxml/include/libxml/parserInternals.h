@@ -638,6 +638,14 @@ XMLPUBFUN void XMLCALL
 				 const char *extra);
 #endif
 
+/*
+ * libxmljs4: lookups that do not take linear time, in parser.c
+ */
+int xmlParserFindNs(xmlParserCtxtPtr ctxt, const xmlChar *prefix);
+int *xmlNewAttrTable(int nb, unsigned int *mask);
+int xmlFirstAttr(int *table, unsigned int mask, const xmlChar **atts, int i,
+                 int column, int step);
+
 #ifdef __cplusplus
 }
 #endif

@@ -44,6 +44,9 @@ jobs:
           npm_config_build_from_source: true
       - run: pnpm build:ts
       - run: pnpm tsd
+      # The result does not depend on the platform, so once is enough.
+      - if: matrix.os == 'ubuntu-22.04' && matrix.node == 24
+        run: pnpm lint
       - run: pnpm test
   prebuild:
     runs-on: ${{ matrix.os }}
@@ -90,10 +93,16 @@ jobs:
     runs-on: ubuntu-22.04
     strategy:
       matrix:
-        node: [22, 24]
+        # Pinned like the actions, since the musl prebuild is made in here. For
+        # a new digest: docker buildx imagetools inspect node:24-alpine
+        include:
+          - node: 22
+            image: node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+          - node: 24
+            image: node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
       fail-fast: true
     container:
-      image: node:${{ matrix.node }}-alpine
+      image: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: |
@@ -118,6 +127,17 @@ jobs:
         with:
           name: alpine-prebuild
           path: "prebuilds/"
+  # The only check that the protection of main requires, so a new Node version
+  # or image digest above needs no change in the GitHub settings.
+  ci:
+    runs-on: ubuntu-latest
+    needs: [alpine, prebuild, test]
+    # Without this, a failure above skips the job, which counts as passed.
+    if: always()
+    permissions: {}
+    steps:
+      - if: needs.alpine.result != 'success' || needs.prebuild.result != 'success' || needs.test.result != 'success'
+        run: exit 1
   deploy:
     runs-on: ubuntu-latest
     needs: [alpine, prebuild, test]

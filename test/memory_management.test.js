@@ -1,3 +1,4 @@
+const { expectClean, run } = require('./child');
 const libxml = require('../index');
 
 if (!global.gc) {
@@ -112,5 +113,38 @@ describe('memory management', () => {
         done();
       });
     });
+  });
+
+  // Node-API finalizers only run between event-loop turns. These loops kept
+  // every document, and crashed the process when they reached 2 GiB.
+  it.each([
+    ['parseXml', 'libxml.parseXml(source)'],
+    ['parseHtml', 'libxml.parseHtml(source)'],
+    [
+      'new Document',
+      `new libxml.Document().node('r').addChild(
+        libxml.parseXml(source).root()).doc()`,
+    ],
+  ])('%s in a loop that never pauses releases memory', (_name, create) => {
+    const res = run(`
+      const source = '<r>' + '<a b="1">t</a>'.repeat(9000) + '</r>';
+      let peak = 0;
+      const kept = [];
+      for (let i = 0; i < 350; i++) {
+        const doc = ${create};
+        const nodes = doc.find('//a[position() < 11]');
+        nodes[5].attr('b').value();
+        nodes[7].child(0).text();
+        nodes[9].remove();
+        if (i % 100 === 0) kept.push(nodes[3], nodes[8].child(0), nodes[9]);
+        peak = Math.max(peak, libxml.memoryUsage());
+      }
+      out(peak < 2 ** 30);
+      out(kept.map((node) => node.toString()).join('') ===
+        '<a b="1">t</a>t<a b="1">t</a>'.repeat(4));
+      out(kept[0].doc().find('//a').length);
+    `);
+    expectClean(res);
+    expect(res.values).toEqual([true, true, 8999]);
   });
 });
