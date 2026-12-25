@@ -620,6 +620,9 @@ Napi::Value XmlDocument::Validate(const Napi::CallbackInfo& info) {
   xmlSetStructuredErrorFunc(reinterpret_cast<void *>(&errCtx),
                             XmlSyntaxError::PushToArray);
 
+  // libxml2 removes comments and blank text from the schema it is given.
+  xmlDocPtr schema_doc = xmlCopyDoc(documentSchema->xml_obj, 1);
+
   // Every exit must restore the global error handler (it points at the
   // stack-local errCtx) and free whatever was created.
   xmlSchemaParserCtxtPtr parser_ctxt = NULL;
@@ -628,7 +631,7 @@ Napi::Value XmlDocument::Validate(const Napi::CallbackInfo& info) {
   const char *failure = NULL;
   bool valid = false;
 
-  parser_ctxt = xmlSchemaNewDocParserCtxt(documentSchema->xml_obj);
+  parser_ctxt = xmlSchemaNewDocParserCtxt(schema_doc);
   if (parser_ctxt == NULL) {
     failure = "Could not create context for schema parser";
   } else if ((schema = xmlSchemaParse(parser_ctxt)) == NULL) {
@@ -644,6 +647,7 @@ Napi::Value XmlDocument::Validate(const Napi::CallbackInfo& info) {
   if (valid_ctxt != NULL) xmlSchemaFreeValidCtxt(valid_ctxt);
   if (schema != NULL) xmlSchemaFree(schema);
   if (parser_ctxt != NULL) xmlSchemaFreeParserCtxt(parser_ctxt);
+  if (schema_doc != NULL) xmlFreeDoc(schema_doc);
 
   if (failure != NULL) {
     Napi::Error::New(env, failure).ThrowAsJavaScriptException();

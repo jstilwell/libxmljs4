@@ -113,7 +113,14 @@ For #36, Ubuntu's own `CVE-2026-76781.patch` targets a `catalog.c` that lacks
 the CVE-2026-0992 follow-up (#28), so its context does not match this tree.
 The upstream one-line hunk was used instead.
 
-### 3. Changes made for libxmljs4
+### 3. Other upstream fixes without a CVE
+
+| # | Upstream commit | Fixes | Files touched here |
+|---|---|---|---|
+| 41 | bb7169b5 | endless loop in RELAX NG schemas (`xmlRelaxNGSimplify`) | relaxng.c |
+| 42 | abb5a93f | endless loop in XSD schemas (`xmlSchemaCheckElemSubstGroup`) | xmlschemas.c |
+
+### 4. Changes made for libxmljs4
 
 Not from upstream. Each spot in the source has a comment that starts with
 `libxmljs4:`.
@@ -121,6 +128,10 @@ Not from upstream. Each spot in the source has a comment that starts with
 | # | File | Change |
 |---|---|---|
 | L1 | tree.c | `xmlStaticCopyNode` loops instead of recursing, so copying a very deep tree does not overflow the stack. The copies are identical. |
+| L2 | relaxng.c | `xmlRelaxNGParseNameClass` links the names of a choice once. This replaces upstream 5bb84b47, which stops the loop but drops a name that follows a nested choice. |
+| L3 | relaxng.c | `xmlRelaxNGComputeInterleaves` checks for cycles first, because definitions that the start pattern does not reach were never checked. |
+| L4 | relaxng.c | `xmlRelaxNGCleanupTree` stays inside the subtree it is given. It visited the siblings of an empty `<except>` twice for each one. |
+| L5 | schematron.c | `xmlSchematronAddPattern` accepts a pattern without a name instead of dropping its rules. |
 
 ## Skipped patches
 

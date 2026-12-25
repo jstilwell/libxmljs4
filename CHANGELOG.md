@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - an option object with a getter that throws or that parses something else
 - **SAX parsers read freed memory** when a listener threw, or when a parse
   error had no `error` listener.
+- **`schematronValidate()` skipped every `<pattern>` without an `id` or
+  `name`**, so a document that broke one of those rules could be reported as
+  valid. If your schema has such patterns, documents that passed before can
+  fail now.
+- **Schemas that crashed the process or never finished** are handled: RELAX NG
+  schemas with nested name choices, some recursive definitions, or many empty
+  `<except>` elements, and XSD schemas with some substitution groups.
 - **Cloning or copying a tree about 100,000 levels deep** no longer overflows
   the stack. Parsing input that deep needs `huge: true`.
 - **Buffers of 2 GiB or more are rejected** with a `RangeError`. Their length
@@ -46,6 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after its parent's object was garbage collected.
 - **Worker threads.** A worker that exits after parsing, or that is stopped
   with `terminate()` while parsing, no longer aborts the whole process.
+- **`validate()` no longer changes the schema document.** It removed comments
+  and blank text from it.
+- **RELAX NG name choices nested in each other** accept every name in them.
 - **SAX parsing no longer holds on to every event** until the parse call
   returns. A 14 MB document took about 480 MB of extra memory, and now takes
   about 50 MB.

@@ -4349,6 +4349,9 @@ xmlRelaxNGCheckGroupAttrs(xmlRelaxNGParserCtxtPtr ctxt,
     def->dflags |= IS_PROCESSED;
 }
 
+static int xmlRelaxNGCheckCycles(xmlRelaxNGParserCtxtPtr ctxt,
+                                 xmlRelaxNGDefinePtr cur, int depth);
+
 /**
  * xmlRelaxNGComputeInterleaves:
  * @def:  the interleave definition
@@ -4386,6 +4389,13 @@ xmlRelaxNGComputeInterleaves(void *payload, void *data,
      * becomes possible.
      */
     if (ctxt->nbErrors != 0)
+        return;
+
+    /*
+     * libxmljs4: xmlRelaxNGParseDocument() only checked what the start
+     * pattern reaches, and xmlRelaxNGGetElements() never ends on a cycle.
+     */
+    if (xmlRelaxNGCheckCycles(ctxt, def->content, 0) != 0)
         return;
 
 #ifdef DEBUG_INTERLEAVE
@@ -5399,7 +5409,6 @@ xmlRelaxNGParseNameClass(xmlRelaxNGParserCtxtPtr ctxt, xmlNodePtr node,
         }
     } else if (IS_RELAXNG(node, "choice")) {
         xmlNodePtr child;
-        xmlRelaxNGDefinePtr last = NULL;
 
         if (def->type == XML_RELAXNG_CHOICE) {
             ret = def;
@@ -5418,15 +5427,11 @@ xmlRelaxNGParseNameClass(xmlRelaxNGParserCtxtPtr ctxt, xmlNodePtr node,
 
             child = node->children;
             while (child != NULL) {
-                tmp = xmlRelaxNGParseNameClass(ctxt, child, ret);
-                if (tmp != NULL) {
-                    if (last == NULL) {
-                        last = tmp;
-                    } else {
-                        last->next = tmp;
-                        last = tmp;
-                    }
-                }
+                /*
+                 * libxmljs4: this already appends to ret->nameClass. Linking
+                 * the results a second time made loops and dropped names.
+                 */
+                xmlRelaxNGParseNameClass(ctxt, child, ret);
                 child = child->next;
             }
         }
@@ -6169,6 +6174,7 @@ xmlRelaxNGSimplify(xmlRelaxNGParserCtxtPtr ctxt,
                     if (attronly == 1) {
                         /*
                          * migrate tmp to attrs
+                         * if this runs twice an infinite attrs->next loop can be created
                          */
                         pre->next = tmp->next;
                         tmp->next = cur->attrs;
@@ -6189,9 +6195,13 @@ xmlRelaxNGSimplify(xmlRelaxNGParserCtxtPtr ctxt,
                     if ((parent == NULL) && (prev == NULL)) {
                         cur->type = XML_RELAXNG_NOOP;
                     } else if (prev == NULL) {
-                        parent->content = cur->content;
-                        cur->content->next = cur->next;
-                        cur = cur->content;
+                        // this simplification may already have happened
+                        // if this is done twice this leads to an infinite loop of attrs->next
+                        if (parent->content != cur->content) {
+                            parent->content = cur->content;
+                            cur->content->next = cur->next;
+                            cur = cur->content;
+                        }
                     } else {
                         cur->content->next = cur->next;
                         prev->next = cur->content;
@@ -7474,6 +7484,12 @@ xmlRelaxNGCleanupTree(xmlRelaxNGParserCtxtPtr ctxt, xmlNodePtr root)
             }
         }
       skip_children:
+        /*
+         * libxmljs4: the siblings of root belong to the caller. Visiting them
+         * here too took exponential time.
+         */
+        if (cur == root)
+            break;
         if (cur->next != NULL) {
             cur = cur->next;
             continue;
