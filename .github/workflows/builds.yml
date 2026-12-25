@@ -93,10 +93,16 @@ jobs:
     runs-on: ubuntu-22.04
     strategy:
       matrix:
-        node: [22, 24]
+        # Pinned like the actions, since the musl prebuild is made in here. For
+        # a new digest: docker buildx imagetools inspect node:24-alpine
+        include:
+          - node: 22
+            image: node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+          - node: 24
+            image: node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
       fail-fast: true
     container:
-      image: node:${{ matrix.node }}-alpine
+      image: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: |

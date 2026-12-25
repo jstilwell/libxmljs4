@@ -97,6 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   package smaller.
 - Updated development tools with known vulnerabilities. The package's own two
   dependencies had none.
+- The Alpine images that CI builds the musl binary in are pinned by digest.
 - CI runs ESLint, and [SECURITY.md](SECURITY.md) says how to report a
   vulnerability.
 
