@@ -145,3 +145,17 @@ describe('schemas that used to hang', () => {
     expect(res.values).toEqual([expected]);
   });
 });
+
+it('a content model that is too large to compile is reported', () => {
+  // The size of its state table overflowed, so it was written out of bounds.
+  const res = run(`
+    const names = Array.from({ length: 47000 }, (_, i) => 'e' + i);
+    const doc = libxml.parseXml(
+      '<!DOCTYPE r [<!ELEMENT r (' + names.join(',') + ')>]><r/>',
+      { dtdvalid: true, recover: true }
+    );
+    out(doc.errors[0].message.startsWith('Content model of r is not det'));
+  `);
+  expectClean(res);
+  expect(res.values).toEqual([true]);
+});

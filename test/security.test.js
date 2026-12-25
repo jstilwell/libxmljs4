@@ -41,6 +41,29 @@ describe('security regressions', () => {
     ]);
   });
 
+  it('published inputs for other advisories (CVE-2022-21144, CVE-2024-34391/34392, CVE-2025-25341)', () => {
+    const res = run(`
+      for (const parse of [libxml.parseXml, libxml.parseHtml]) {
+        out(throws(() => parse({ toString: 23 })));
+      }
+      const from = libxml.parseXml(${JSON.stringify(ENTITY_DOC)}).get('//from');
+      const ref = from.childNodes()[0];
+      const decl = ref.childNodes()[0];
+      out(decl.attrs().map((attr) => attr.name()));
+      out(decl.namespaces(true).length + decl.namespaces().length);
+      for (const node of [ref, decl]) out([node.type(), typeof node._ref]);
+    `);
+    expectClean(res);
+    expect(res.values).toEqual([
+      'TypeError',
+      'TypeError',
+      [],
+      0,
+      ['entity_ref', 'undefined'],
+      ['entity_decl', 'undefined'],
+    ]);
+  });
+
   it('DTD and declaration nodes are inert', () => {
     const res = run(`
       const doc = libxml.parseXml(

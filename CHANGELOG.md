@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   create more than a hundred million attributes from its DTD. Parsing now stops
   with "Maximum entity amplification factor exceeded" once there are more than
   a million, and more than one for each byte of input.
+- **Very large content models crashed the process.** Validating against a DTD or
+  XSD schema that lists about 47,000 different elements in one content model
+  wrote out of bounds. It is now reported as an error.
 - **Entities that contain themselves crashed the process** when the value of an
   attribute that used them was read.
 - **SAX parsers read freed memory** when a listener threw, or when a parse

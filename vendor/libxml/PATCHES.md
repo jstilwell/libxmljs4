@@ -120,6 +120,8 @@ The upstream one-line hunk was used instead.
 | 41 | bb7169b5 | endless loop in RELAX NG schemas (`xmlRelaxNGSimplify`) | relaxng.c |
 | 42 | abb5a93f | endless loop in XSD schemas (`xmlSchemaCheckElemSubstGroup`) | xmlschemas.c |
 | 43 | d320a683 | stack overflow with entities that contain themselves (`xmlParseAttValueComplex`) | parser.c |
+| 44 | 86105c04 | use after free when an error handler stops the parser at a stray `]]>` (`xmlParseCharData`) | parser.c |
+| 45 | 24caea63 | integer overflow and out-of-bounds write for very large content models (`xmlRegCalloc2`). `XML_MAX_ITEMS` does not exist here, so its value is written out. | xmlregexp.c |
 
 ### 4. Changes made for libxmljs4
 
@@ -162,6 +164,16 @@ These CVEs are known but do not affect this tree, so there is nothing to apply:
 - **CVE-2026-86141** (`xmlRegNewParserCtxt` NULL dereference): the bug was
   introduced by the CVE-2026-86137 fix. In this tree, `xmlRegNewParserCtxt`
   does not compute a string length.
+- **CVE-2026-137067, CVE-2026-137068, CVE-2026-137069, CVE-2026-137072,
+  CVE-2026-137073, and CVE-2026-137074** (`xmlTextReader`): `xmlreader.c` is
+  empty in this build, because `LIBXML_READER_ENABLED` is off.
+- **CVE-2026-137075** (`xmlBufferAddHead`): nothing calls the function.
+- **CVE-2026-137082** (a parser context reused with SAX1 and then SAX2): `src/`
+  makes a new context for each parse.
+- **CVE-2026-156182** (`xmlRegExecPushStringInternal` NULL dereference): it
+  needs an atom with a repeat count. Pattern facets, which have those, use
+  `xmlRegexpExec` instead, and content models only have 1/1. There was no
+  upstream fix as of 2026-12-24.
 
 ## Intentionally kept at pre-2.9.13 behavior
 
