@@ -72,6 +72,12 @@ template <typename T> Napi::Object Construct(Napi::Env env, T *&wrapper) {
   return (wrapper == nullptr) ? Napi::Object() : obj;
 }
 
+// Node runs finalizers only between event-loop turns, so a loop that never
+// pauses would keep every document. Do their work here for the objects that
+// are already collected. Only call this where no raw node pointer is in use
+// that a live JS object does not keep alive.
+void ReleaseCollectedMemory(Napi::Env env);
+
 #ifdef LIBXML_DEBUG_ENABLED
 static const bool debugging = true;
 #else

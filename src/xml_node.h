@@ -88,6 +88,11 @@ public:
 
   virtual ~XmlNode();
 
+  // True once the JS object is gone, which can be long before the destructor
+  // runs. release() then does the destructor's work early.
+  bool is_collected() { return Value_().IsEmpty(); }
+  void release();
+
   // Make this the wrapper of `node`. `self` is the pointer that
   // napi_unwrap() returns for the wrapper's JS object.
   void bind(void *self, xmlNode *node);

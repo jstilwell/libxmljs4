@@ -1,5 +1,6 @@
 // Copyright 2009, Squish Tech, LLC.
 
+#include <algorithm>
 #include <cstdlib>
 
 #include <napi.h>
@@ -40,9 +41,7 @@ void adjustExternalMemory() {
   if (global_env == nullptr) {
     return;
   }
-  // The counter is an int; unsigned keeps it right from 2 to 4 GB.
-  const int64_t change =
-      static_cast<int64_t>(static_cast<uint32_t>(xmlMemUsed())) - env_reported;
+  const int64_t change = static_cast<int64_t>(xmlMemUsedSize()) - env_reported;
   if (std::abs(change) > nan_adjust_external_memory_threshold) {
     int64_t adjusted_value = 0;
     if (napi_adjust_external_memory(global_env, change, &adjusted_value) ==
@@ -50,6 +49,35 @@ void adjustExternalMemory() {
       env_reported += change;
     }
   }
+}
+
+// Release the wrappers in `objects` whose JS object is gone.
+template <typename T>
+static void ReleaseCollected(std::unordered_map<void *, T *> &objects) {
+  for (auto it = objects.begin(); it != objects.end();) {
+    if (it->second->is_collected()) {
+      it->second->release();
+      it = objects.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+void ReleaseCollectedMemory(Napi::Env env) {
+  // Looking at every wrapper takes time, so wait until memory has grown by
+  // much more than what making that many wrappers takes.
+  const size_t minimum = 64 * 1024 * 1024;
+  static thread_local size_t limit = minimum;
+  if (xmlMemUsedSize() < limit) {
+    return;
+  }
+  Napi::HandleScope scope(env);
+  auto &nodes = LiveObjects<XmlNode>();
+  // Nodes first: each one keeps its document.
+  ReleaseCollected(nodes);
+  ReleaseCollected(LiveObjects<XmlDocument>());
+  limit = xmlMemUsedSize() + std::max(minimum, nodes.size() * 512);
 }
 
 // wrapper for xmlMemMalloc to update the engine's knowledge of memory used
@@ -213,7 +241,7 @@ Napi::Object listFeatures(Napi::Env env) {
 }
 
 Napi::Value XmlMemUsed(const Napi::CallbackInfo &info) {
-  return Napi::Number::New(info.Env(), xmlMemUsed());
+  return Napi::Number::New(info.Env(), xmlMemUsedSize());
 }
 
 Napi::Value XmlNodeCount(const Napi::CallbackInfo &info) {

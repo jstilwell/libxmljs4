@@ -141,6 +141,7 @@ Not from upstream. Each spot in the source has a comment that starts with
 | L9 | parser.c | `xmlCheckDefaultValues` checks the entities in default values when the DTD is complete, because a value can use entities that are declared after it. |
 | L10 | tree.c | `xmlNodeListGetString`, `xmlNodeListGetRawString`, and `xmlBufGetNodeContent` never expand an entity inside itself. |
 | L11 | valid.c | `xmlAddAttributeDecl` stops at the first earlier ID attribute. It reported all of them again for each new one. |
+| L12 | xmlmemory.c, xmlmemory.h | `xmlMemUsedSize` returns the memory in use as a `size_t`. `xmlMemUsed` returns an `int`, which overflows at 2 GB. |
 
 ## Skipped patches
 

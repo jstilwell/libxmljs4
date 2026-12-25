@@ -20,6 +20,10 @@ public:
   XmlDocument(const Napi::CallbackInfo& info);
   virtual ~XmlDocument();
 
+  // See XmlNode
+  bool is_collected() { return Value().IsEmpty(); }
+  void release();
+
   // setup the document handle bindings and internal constructor
   static void Init(Napi::Env env, Napi::Object exports);
 

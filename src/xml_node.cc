@@ -39,10 +39,14 @@ void XmlNode::bind(void *self, xmlNode *node) {
 
 XmlNode::~XmlNode() {
   LiveObjects<XmlNode>().erase(self_);
+  release();
+}
 
+void XmlNode::release() {
   if ((this->doc != nullptr) && (this->doc->_private != nullptr)) {
     static_cast<XmlDocument *>(this->doc->_private)->Unref();
   }
+  this->doc = nullptr;
   this->unref_wrapped_ancestor();
 
   if (xml_obj == nullptr) {
@@ -67,6 +71,7 @@ XmlNode::~XmlNode() {
     xmlUnlinkNode(top);
     xmlFreeNode(top);
   }
+  xml_obj = nullptr;
 }
 
 // ---------------------------------------------------------------------------

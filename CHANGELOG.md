@@ -66,6 +66,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Parsing many documents in one loop crashed the process** at 2 GiB, if the
+  loop never paused for the event loop. Node.js only released the documents
+  after such a pause. They are now released while the loop runs, and
+  `memoryUsage()` is right above 2 GiB.
 - **`doc.toString({ encoding })` returns readable text** for ISO-8859-x and
   UTF-16. Every non-ASCII character used to be garbled.
 - **Random "Unknown failure" crashes** when a node was wrapped again shortly

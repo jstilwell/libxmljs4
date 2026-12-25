@@ -812,6 +812,7 @@ XmlDocument::XmlDocument(const Napi::CallbackInfo& info)
     : Napi::ObjectWrap<XmlDocument>(info) {
   NAPI_CONSTRUCTOR_CHECK(XmlDocument)
 
+  ReleaseCollectedMemory(info.Env());
   LiveObjects<XmlDocument>()[this] = this;
 
   std::string versionStr =
@@ -832,14 +833,19 @@ XmlDocument::XmlDocument(const Napi::CallbackInfo& info)
 
 XmlDocument::~XmlDocument() {
   LiveObjects<XmlDocument>().erase(this);
+  release();
+}
+
+void XmlDocument::release() {
   if (xml_obj == nullptr) {
-    return; // the constructor threw
+    return; // the constructor threw, or this is the second time
   }
   xml_obj->_private = NULL;
   for (xmlDtd *dtd : retired_dtds) {
     xmlFreeDtd(dtd);
   }
   xmlFreeDoc(xml_obj);
+  xml_obj = nullptr;
 }
 
 void XmlDocument::Init(Napi::Env env, Napi::Object exports) {
