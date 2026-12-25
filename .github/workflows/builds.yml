@@ -127,6 +127,17 @@ jobs:
         with:
           name: alpine-prebuild
           path: "prebuilds/"
+  # The only check that the protection of main requires, so a new Node version
+  # or image digest above needs no change in the GitHub settings.
+  ci:
+    runs-on: ubuntu-latest
+    needs: [alpine, prebuild, test]
+    # Without this, a failure above skips the job, which counts as passed.
+    if: always()
+    permissions: {}
+    steps:
+      - if: needs.alpine.result != 'success' || needs.prebuild.result != 'success' || needs.test.result != 'success'
+        run: exit 1
   deploy:
     runs-on: ubuntu-latest
     needs: [alpine, prebuild, test]

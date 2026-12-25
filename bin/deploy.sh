@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Release script.
-#
-#   ./bin/deploy.sh <patch|minor|major>
-#     Build and test, merge into main, bump the version, then push main and
-#     the new tag. It does not publish to npm: the tag starts the builds
-#     workflow, which builds prebuilds for every platform, attaches them to
-#     the GitHub Release and, once npm trusted publishing is enabled,
-#     publishes the package with provenance.
+# Manual npm publish. Releases go through a pull request, since main accepts
+# nothing else, and then a tag. The tag starts the builds workflow, which
+# builds prebuilds for every platform, attaches them to the GitHub Release
+# and, once npm trusted publishing is enabled, publishes with provenance.
 #
 #   ./bin/deploy.sh publish
 #     Manual fallback for when CI publishing is not enabled. Run it from a
@@ -24,8 +20,7 @@ WORKFLOW_URL="https://github.com/$REPO/actions/workflows/builds.yml"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
-  echo "Usage: ./bin/deploy.sh <patch|minor|major>"
-  echo "       ./bin/deploy.sh publish"
+  echo "Usage: ./bin/deploy.sh publish"
   exit 1
 }
 
@@ -34,61 +29,6 @@ require_clean_tree() {
     echo "Error: working tree is not clean. Commit or stash changes first."
     exit 1
   fi
-}
-
-release() {
-  local bump="$1"
-  require_clean_tree
-
-  local branch
-  branch="$(git branch --show-current)"
-
-  # Build and test on current branch before merging
-  echo "Building native addon..."
-  pnpm run build
-
-  echo "Building TypeScript..."
-  pnpm run build:ts
-
-  echo "Running tests..."
-  pnpm test
-
-  # Merge into main if on a feature branch
-  if [[ "$branch" != "main" ]]; then
-    echo "Switching to main and merging '$branch'..."
-    git checkout main
-    git pull --ff-only origin main
-    git merge --no-ff "$branch" -m "Merge branch '$branch'"
-    git branch -d "$branch"
-  else
-    echo "Pulling latest from origin..."
-    git pull --ff-only origin main
-  fi
-
-  # Bump version (updates package.json and creates git tag)
-  echo "Bumping $bump version..."
-  local new_version
-  new_version="$(npm version "$bump" -m "v%s")"
-  echo "New version: $new_version"
-
-  # Push commit and tag
-  echo "Pushing to origin..."
-  git push origin main
-  git push origin "$new_version"
-
-  echo ""
-  echo "Pushed main and tag $new_version. Nothing was published to npm from"
-  echo "this machine."
-  echo ""
-  echo "The tag starts the builds workflow:"
-  echo "  $WORKFLOW_URL"
-  echo "Its deploy job attaches libxmljs4-prebuilds-$new_version.tar.gz to the"
-  echo "GitHub Release. Its publish job then publishes $new_version to npm with"
-  echo "provenance, if the NPM_TRUSTED_PUBLISHING repository variable is 'true'."
-  echo ""
-  echo "If trusted publishing is not enabled, wait for the deploy job to finish,"
-  echo "then run:"
-  echo "  git checkout $new_version && ./bin/deploy.sh publish"
 }
 
 publish_from_release() {
@@ -104,7 +44,7 @@ publish_from_release() {
   echo ""
 
   if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-    echo "Error: tag $tag does not exist. Release with ./bin/deploy.sh <bump> first."
+    echo "Error: tag $tag does not exist. Tag the merged release commit first."
     exit 1
   fi
   if [[ "$(git rev-parse HEAD)" != "$(git rev-parse "$tag^{commit}")" ]]; then
@@ -151,7 +91,6 @@ publish_from_release() {
 }
 
 case "${1:-}" in
-  patch | minor | major) release "$1" ;;
   publish) publish_from_release ;;
   *) usage ;;
 esac
