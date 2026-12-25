@@ -2139,13 +2139,22 @@ xmlAddAttributeDecl(xmlValidCtxtPtr ctxt,
     if (elemDef != NULL) {
 
 #ifdef LIBXML_VALID_ENABLED
-        if ((type == XML_ATTRIBUTE_ID) &&
-	    (xmlScanIDAttributeDecl(NULL, elemDef, 1) != 0)) {
-	    xmlErrValidNode(ctxt, (xmlNodePtr) dtd, XML_DTD_MULTIPLE_ID,
-	   "Element %s has too may ID attributes defined : %s\n",
-		   elem, name, NULL);
-	    if (ctxt != NULL)
-		ctxt->valid = 0;
+	if (type == XML_ATTRIBUTE_ID) {
+	    /*
+	     * libxmljs4: stop at the first one. xmlScanIDAttributeDecl()
+	     * reported all earlier ones again each time.
+	     */
+	    xmlAttributePtr id = elemDef->attributes;
+
+	    while ((id != NULL) && (id->atype != XML_ATTRIBUTE_ID))
+		id = id->nexth;
+	    if (id != NULL) {
+		xmlErrValidNode(ctxt, (xmlNodePtr) dtd, XML_DTD_MULTIPLE_ID,
+	       "Element %s has too may ID attributes defined : %s\n",
+		       elem, name, NULL);
+		if (ctxt != NULL)
+		    ctxt->valid = 0;
+	    }
 	}
 #endif /* LIBXML_VALID_ENABLED */
 

@@ -1,5 +1,5 @@
-import { expectClean, run } from './child.js';
-import libxml from '../index.js';
+const { expectClean, run } = require('./child');
+const libxml = require('../index');
 
 const XSD = 'xmlns:xs="http://www.w3.org/2001/XMLSchema"';
 const RNG = 'xmlns="http://relaxng.org/ns/structure/1.0"';

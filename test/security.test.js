@@ -258,6 +258,82 @@ describe('security regressions', () => {
     expect(res.values).toEqual([[false, false, false], true]);
   });
 
+  it.each([
+    ['a', '<!ENTITY a "&b;"><!ATTLIST x y CDATA "&a;"><!ENTITY b "&a;">'],
+    ['a', '<!ATTLIST x y CDATA "&a;"><!ENTITY a "&b;"><!ENTITY b "&a;">'],
+    ['c', '<!ENTITY a "&b;"><!ENTITY b "&a;"><!ENTITY c "&a;&a;">'],
+  ])('entities that contain themselves do not overflow the stack', (e, dtd) => {
+    // Reading such an attribute used to recurse until the process crashed,
+    // even with the default options.
+    const res = run(`
+      const source = ${JSON.stringify(
+        `<!DOCTYPE d SYSTEM "N" [${dtd}]><d k="&${e};">&${e};</d>`
+      )};
+      for (const options of [
+        {}, { recover: true }, { recover: true, noent: true },
+        { recover: true, dtdattr: true }, { recover: true, sax1: true },
+      ]) {
+        throws(() => {
+          const doc = libxml.parseXml(source, options);
+          for (const node of doc.find('//d | //@*')) {
+            node.text?.();
+            node.value?.();
+            node.toString();
+            node.clone();
+          }
+          doc.find('string(//@k)');
+          doc.find('//d[@k = "x" or . = "y"]');
+          doc.root().attr({ again: '&${e};' });
+          doc.root().attr('again').value();
+        });
+      }
+      out(throws(() => libxml.parseXml(source)));
+    `);
+    expectClean(res);
+    expect(res.values).toEqual(['Error']);
+  });
+
+  it('default attributes cannot use unchecked entities', () => {
+    // The entities are declared after the default value that uses them.
+    const res = run(
+      `
+      const source = (n, refs) => {
+        let dtd = '<!ENTITY e0 "&e1;"><!ATTLIST r k CDATA "&e0;">';
+        for (let i = 1; i < n; i++) {
+          dtd += '<!ENTITY e' + i + ' "' + ('&e' + (i + 1) + ';').repeat(refs) + '">';
+        }
+        return '<!DOCTYPE r SYSTEM "N" [' + dtd + '<!ENTITY e' + n + ' "x">]><r/>';
+      };
+      const value = (src, options) => {
+        try {
+          const doc = libxml.parseXml(src, { dtdattr: true, ...options });
+          return doc.root().attr('k')?.value().length ?? 'none';
+        } catch (e) {
+          return e.message.trim();
+        }
+      };
+      for (const src of [source(100000, 1), source(30, 2), source(9, 2)]) {
+        for (const sax1 of [false, true]) {
+          out(value(src, { sax1 }));
+          out(value(src, { sax1, recover: true }));
+        }
+      }
+    `,
+      { timeout: 6000 }
+    );
+    expectClean(res);
+    const loop = ['Detected an entity reference loop', 'none'];
+    const laughs = [
+      'Maximum entity amplification factor exceeded',
+      'parsed document has no root element',
+    ];
+    expect(res.values).toEqual([
+      ...[...loop, ...loop],
+      ...[...laughs, ...laughs],
+      ...[256, 256, 256, 256],
+    ]);
+  });
+
   it('SAX parsers stop cleanly when a listener throws', () => {
     // The old code read freed input here, which only shows under ASan.
     const res = run(`

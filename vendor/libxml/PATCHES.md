@@ -119,6 +119,7 @@ The upstream one-line hunk was used instead.
 |---|---|---|---|
 | 41 | bb7169b5 | endless loop in RELAX NG schemas (`xmlRelaxNGSimplify`) | relaxng.c |
 | 42 | abb5a93f | endless loop in XSD schemas (`xmlSchemaCheckElemSubstGroup`) | xmlschemas.c |
+| 43 | d320a683 | stack overflow with entities that contain themselves (`xmlParseAttValueComplex`) | parser.c |
 
 ### 4. Changes made for libxmljs4
 
@@ -132,6 +133,12 @@ Not from upstream. Each spot in the source has a comment that starts with
 | L3 | relaxng.c | `xmlRelaxNGComputeInterleaves` checks for cycles first, because definitions that the start pattern does not reach were never checked. |
 | L4 | relaxng.c | `xmlRelaxNGCleanupTree` stays inside the subtree it is given. It visited the siblings of an empty `<except>` twice for each one. |
 | L5 | schematron.c | `xmlSchematronAddPattern` accepts a pattern without a name instead of dropping its rules. |
+| L6 | parser.c, parserInternals.c, HTMLparser.c, parser.h, parserInternals.h | Start tags find duplicate attributes, and prefixes in scope, with hash tables (`xmlFirstAttr`, `xmlParserFindNs`) once there are 32 or more. Enumerated types find duplicate values the same way. Results and errors are identical. The new `xmlParserCtxt` fields are at its end. |
+| L7 | SAX2.c | Attributes are appended through a pointer to the last one, and `xmlSAX2SearchNs` finds namespaces through `ctxt->nsNodes`. |
+| L8 | parser.c, SAX2.c | Default attributes count towards the entity amplification limit, one for each input byte and always a million. Upstream 134d2ad8 counts their size instead, which ordinary DTDs can exceed. |
+| L9 | parser.c | `xmlCheckDefaultValues` checks the entities in default values when the DTD is complete, because a value can use entities that are declared after it. |
+| L10 | tree.c | `xmlNodeListGetString`, `xmlNodeListGetRawString`, and `xmlBufGetNodeContent` never expand an entity inside itself. |
+| L11 | valid.c | `xmlAddAttributeDecl` stops at the first earlier ID attribute. It reported all of them again for each new one. |
 
 ## Skipped patches
 

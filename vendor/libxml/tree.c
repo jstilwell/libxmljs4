@@ -1736,7 +1736,9 @@ xmlNodeListGetString(xmlDocPtr doc, const xmlNode *list, int inLine)
         } else if (node->type == XML_ENTITY_REF_NODE) {
             if (inLine) {
                 ent = xmlGetDocEntity(doc, node->name);
-                if (ent != NULL) {
+                if ((ent != NULL) && (ent->flags & XML_ENT_EXPANDING)) {
+                    /* libxmljs4: never expand an entity inside itself */
+                } else if (ent != NULL) {
                     xmlChar *buffer;
 
                     /* an entity content can be any "well balanced chunk",
@@ -1746,7 +1748,9 @@ xmlNodeListGetString(xmlDocPtr doc, const xmlNode *list, int inLine)
                      * entity reference nodes (among others).
                      * -> we recursive  call xmlNodeListGetString()
                      * which handles these types */
+                    ent->flags |= XML_ENT_EXPANDING;
                     buffer = xmlNodeListGetString(doc, ent->children, 1);
+                    ent->flags &= ~XML_ENT_EXPANDING;
                     if (buffer != NULL) {
                         ret = xmlStrcat(ret, buffer);
                         xmlFree(buffer);
@@ -1818,7 +1822,9 @@ xmlNodeListGetRawString(const xmlDoc *doc, const xmlNode *list, int inLine)
         } else if (node->type == XML_ENTITY_REF_NODE) {
             if (inLine) {
                 ent = xmlGetDocEntity(doc, node->name);
-                if (ent != NULL) {
+                if ((ent != NULL) && (ent->flags & XML_ENT_EXPANDING)) {
+                    /* libxmljs4: never expand an entity inside itself */
+                } else if (ent != NULL) {
                     xmlChar *buffer;
 
                     /* an entity content can be any "well balanced chunk",
@@ -1828,8 +1834,10 @@ xmlNodeListGetRawString(const xmlDoc *doc, const xmlNode *list, int inLine)
                      * entity reference nodes (among others).
                      * -> we recursive  call xmlNodeListGetRawString()
                      * which handles these types */
+                    ent->flags |= XML_ENT_EXPANDING;
                     buffer =
                         xmlNodeListGetRawString(doc, ent->children, 1);
+                    ent->flags &= ~XML_ENT_EXPANDING;
                     if (buffer != NULL) {
                         ret = xmlStrcat(ret, buffer);
                         xmlFree(buffer);
@@ -5583,6 +5591,9 @@ xmlBufGetNodeContent(xmlBufPtr buf, const xmlNode *cur)
                 ent = xmlGetDocEntity(cur->doc, cur->name);
                 if (ent == NULL)
                     return(-1);
+                /* libxmljs4: never expand an entity inside itself */
+                if (ent->flags & XML_ENT_EXPANDING)
+                    break;
 
                 /* an entity content can be any "well balanced chunk",
                  * i.e. the result of the content [43] production:
@@ -5590,10 +5601,12 @@ xmlBufGetNodeContent(xmlBufPtr buf, const xmlNode *cur)
                  * -> we iterate through child nodes and recursive call
                  * xmlNodeGetContent() which handles all possible node types */
                 tmp = ent->children;
+                ent->flags |= XML_ENT_EXPANDING;
                 while (tmp) {
 		    xmlBufGetNodeContent(buf, tmp);
                     tmp = tmp->next;
                 }
+                ent->flags &= ~XML_ENT_EXPANDING;
 		break;
             }
         case XML_ENTITY_NODE:

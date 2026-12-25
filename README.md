@@ -160,7 +160,7 @@ Differences you may hit:
 - **DTD and declaration nodes are read-only.** They can be reached through an entity reference's `childNodes()`. Element-only methods on them return `[]` or `null`, and changing them throws; this fixes CVE-2024-34393 and CVE-2024-34394.
 - **`doc.errors` and `doc.validationErrors` stop at 10,000 entries** unless you raise `maxErrors`.
 - **`parseXml()` ignores the HTML-only `doctype` and `implied` options.**
-- **Stricter libxml2 limits:** runaway entity expansion, CDATA sections over 10 MB, and literals over 50,000 characters are rejected.
+- **Stricter libxml2 limits:** runaway expansion of entities or default attributes, CDATA sections over 10 MB, and literals over 50,000 characters are rejected.
 - **SAX:** calling `parseString()` or `push()` from inside the same parser's handler throws, and `SaxTransform` fails the stream if a listener throws.
 - **TypeScript:** the types follow the runtime, so strict code may need null checks such as `doc.root()?.name()`.
 

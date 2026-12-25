@@ -55,7 +55,10 @@ export interface ParserOptions {
   noblanks?: boolean;
   /** `false` removes blank text nodes. */
   blanks?: boolean;
-  /** Use the SAX1 interface internally. */
+  /**
+   * Use the SAX1 interface internally. It is slow for elements with very many
+   * namespace declarations, so don't enable it for untrusted input.
+   */
   sax1?: boolean;
   /** Perform XInclude substitution. */
   xinclude?: boolean;

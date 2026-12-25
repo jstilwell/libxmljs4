@@ -3941,6 +3941,9 @@ htmlParseStartTag(htmlParserCtxtPtr ctxt) {
     int meta = 0;
     int i;
     int discardtag = 0;
+    int *table = NULL;
+    int tableSize = 32;
+    unsigned int mask = 0;
 
     if ((ctxt == NULL) || (ctxt->input == NULL)) {
 	htmlParseErr(ctxt, XML_ERR_INTERNAL_ERROR,
@@ -4034,19 +4037,6 @@ htmlParseStartTag(htmlParserCtxtPtr ctxt) {
         if (attname != NULL) {
 
 	    /*
-	     * Well formedness requires at most one declaration of an attribute
-	     */
-	    for (i = 0; i < nbatts;i += 2) {
-	        if (xmlStrEqual(atts[i], attname)) {
-		    htmlParseErr(ctxt, XML_ERR_ATTRIBUTE_REDEFINED,
-		                 "Attribute %s redefined\n", attname, NULL);
-		    if (attvalue != NULL)
-			xmlFree(attvalue);
-		    goto failed;
-		}
-	    }
-
-	    /*
 	     * Add the pair to atts
 	     */
 	    if (atts == NULL) {
@@ -4077,7 +4067,30 @@ htmlParseStartTag(htmlParserCtxtPtr ctxt) {
 		ctxt->atts = atts;
 		ctxt->maxatts = maxatts;
 	    }
-	    atts[nbatts++] = attname;
+
+	    /*
+	     * Well formedness requires at most one declaration of an attribute
+	     *
+	     * libxmljs4: attname comes from the dictionary, see xmlFirstAttr()
+	     */
+	    if (nbatts / 2 >= tableSize) {
+	        tableSize *= 2;
+	        if (table != NULL)
+	            xmlFree(table);
+	        table = xmlNewAttrTable(tableSize, &mask);
+	        for (i = 0; (table != NULL) && (i < nbatts); i += 2)
+	            xmlFirstAttr(table, mask, atts, i, 0, 2);
+	    }
+	    atts[nbatts] = attname;
+	    if (xmlFirstAttr(table, mask, atts, nbatts, 0, 2) < nbatts) {
+	        atts[nbatts] = NULL;
+	        htmlParseErr(ctxt, XML_ERR_ATTRIBUTE_REDEFINED,
+	                     "Attribute %s redefined\n", attname, NULL);
+	        if (attvalue != NULL)
+	            xmlFree(attvalue);
+	        goto failed;
+	    }
+	    nbatts++;
 	    atts[nbatts++] = attvalue;
 	    atts[nbatts] = NULL;
 	    atts[nbatts + 1] = NULL;
@@ -4096,6 +4109,8 @@ htmlParseStartTag(htmlParserCtxtPtr ctxt) {
 failed:
 	SKIP_BLANKS;
     }
+    if (table != NULL)
+        xmlFree(table);
 
     /*
      * Handle specific association to the META tag

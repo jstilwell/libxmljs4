@@ -21,6 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - an object that only looks like a document, node, or namespace, such as
     `Object.create(Document.prototype)`
   - an option object with a getter that throws or that parses something else
+- **Small documents that took seconds or minutes to parse**, even with the
+  default options, now parse in milliseconds. They had very many attributes,
+  namespace declarations, or enumerated values in one tag or DTD declaration.
+- **Default attributes are limited.** A 200 KB document could make the parser
+  create more than a hundred million attributes from its DTD. Parsing now stops
+  with "Maximum entity amplification factor exceeded" once there are more than
+  a million, and more than one for each byte of input.
+- **Entities that contain themselves crashed the process** when the value of an
+  attribute that used them was read.
 - **SAX parsers read freed memory** when a listener threw, or when a parse
   error had no `error` listener.
 - **`schematronValidate()` skipped every `<pattern>` without an `id` or
@@ -46,6 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Impossible moves throw** instead of corrupting the tree: a node inside
   itself, or an attribute as a sibling or replacement. Methods of a node that
   no longer exists throw "This node no longer exists".
+
+- **"Too many ID attributes" is reported once** for each extra ID attribute that
+  a DTD declares. Every earlier one used to be reported again each time.
 
 ### Fixed
 
