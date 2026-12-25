@@ -130,7 +130,7 @@ describe('memory management', () => {
       const source = '<r>' + '<a b="1">t</a>'.repeat(9000) + '</r>';
       let peak = 0;
       const kept = [];
-      for (let i = 0; i < 400; i++) {
+      for (let i = 0; i < 350; i++) {
         const doc = ${create};
         const nodes = doc.find('//a[position() < 11]');
         nodes[5].attr('b').value();

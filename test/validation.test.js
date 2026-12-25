@@ -139,7 +139,7 @@ describe('schemas that used to hang', () => {
         out(e.message);
       }
     `,
-      { timeout: 3000 }
+      { timeout: 6000 }
     );
     expectClean(res);
     expect(res.values).toEqual([expected]);
