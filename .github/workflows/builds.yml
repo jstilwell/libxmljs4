@@ -44,6 +44,9 @@ jobs:
           npm_config_build_from_source: true
       - run: pnpm build:ts
       - run: pnpm tsd
+      # The result does not depend on the platform, so once is enough.
+      - if: matrix.os == 'ubuntu-22.04' && matrix.node == 24
+        run: pnpm lint
       - run: pnpm test
   prebuild:
     runs-on: ${{ matrix.os }}

@@ -88,6 +88,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`node.addNextSibling(node)`, `node.addPrevSibling(node)`, and
   `node.replace(node)`** do nothing. They used to remove the node.
 
+### Internal
+
+- Removed 13 libxml2 source files that were never compiled, which makes the
+  package smaller.
+- Updated development tools with known vulnerabilities. The package's own two
+  dependencies had none.
+- CI runs ESLint, and [SECURITY.md](SECURITY.md) says how to report a
+  vulnerability.
+
 ## [2.1.0] - 2026-10-11
 
 ### Added
