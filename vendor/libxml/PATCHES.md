@@ -73,10 +73,10 @@ listed under "Skipped patches" and the hand-maintained `xmlversion.h`.
 | 17 | `CVE-2025-32415.patch` | 384cc7c1 | CVE-2025-32415 | xmlschemas.c |
 | 18 | `CVE-2025-6021.patch` | acbbeef9 | CVE-2025-6021 | tree.c |
 | 19 | `CVE-2025-49794_49796.patch` | f7ebc65f | CVE-2025-49794, CVE-2025-49796 | schematron.c |
-| 20 | `CVE-2025-6170.patch` | 5e9ec5c1 | CVE-2025-6170 | debugXML.c (not compiled) |
+| 20 | `CVE-2025-6170.patch` | 5e9ec5c1 | CVE-2025-6170 | debugXML.c (removed, see below) |
 | 21 | `CVE-2025-7425.patch` | Apple fix for libxslt#140 | CVE-2025-7425 | HTMLparser.c, SAX2.c, include/libxml/tree.h, parser.c, tree.c, valid.c, xmlreader.c, xmlschemas.c, xmlschemastypes.c |
 | 22 | `CVE-2025-9714.patch` | 677a4264 | CVE-2025-9714 | xpath.c |
-| 23 | `CVE-2026-1757.patch` | 5446460a | CVE-2026-1757 | debugXML.c (not compiled) |
+| 23 | `CVE-2026-1757.patch` | 5446460a | CVE-2026-1757 | debugXML.c (removed, see below) |
 | 24 | `0030-Fix-memory-leak-of-prefix-in-xmlTextWriterStartEleme.patch` | 7d138310 | memory leak | xmlwriter.c |
 | 25 | `CVE-2025-8732.patch` | 3425dece | CVE-2025-8732 | catalog.c |
 | 26 | `CVE-2026-0990.patch` | ac6f0fde | CVE-2026-0990 | catalog.c |
@@ -151,7 +151,7 @@ Not from upstream. Each spot in the source has a comment that starts with
 | `python3-unicode-errors.patch`, `python3.13.patch` | Python bindings, not vendored |
 | `CVE-2025-32414-bug-889-v2.10.4-and-below.patch` | Python bindings only (python/libxml.c) |
 | Ubuntu `CVE-2026-74860.patch` | Python bindings only |
-| `CVE-2024-34459.patch` | xmllint only (`xmllint.c` is vendored, but it is a CLI tool and is not compiled) |
+| `CVE-2024-34459.patch` | xmllint only (`xmllint.c` is not vendored) |
 | `0035-testcatalog-Add-new-tests-for-catalog.c.patch` | Test infrastructure. It adds a test-only public API, `xmlCatalogDumpDoc`, and refactors `xmlDumpXMLCatalog` to support `testcatalog.c`. No security change. |
 | Test, result and build hunks of mixed patches | Not vendored |
 
@@ -174,6 +174,15 @@ These CVEs are known but do not affect this tree, so there is nothing to apply:
   needs an atom with a repeat count. Pattern facets, which have those, use
   `xmlRegexpExec` instead, and content models only have 1/1. There was no
   upstream fix as of 2026-12-24.
+
+## Removed files
+
+These 2.9.14 sources were never compiled here, so they are not vendored:
+`c14n.c`, `debugXML.c`, `DOCBparser.c`, `nanoftp.c`, `nanohttp.c`,
+`rngparser.c`, `runsuite.c`, `trio.c`, `trionan.c`, `triostr.c`,
+`xmlcatalog.c`, `xmllint.c`, and `xzlib.c`. If a feature that needs one is ever
+turned on, take the file from upstream 2.9.14 and apply its patches (#20 and #23
+for `debugXML.c`).
 
 ## Intentionally kept at pre-2.9.13 behavior
 
