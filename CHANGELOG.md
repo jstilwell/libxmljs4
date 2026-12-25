@@ -59,11 +59,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   itself, or an attribute as a sibling or replacement. Methods of a node that
   no longer exists throw "This node no longer exists".
 
+- **`doc.toString({ encoding })` throws for an unsupported encoding.** It used to
+  return `null`.
 - **"Too many ID attributes" is reported once** for each extra ID attribute that
   a DTD declares. Every earlier one used to be reported again each time.
 
 ### Fixed
 
+- **`doc.toString({ encoding })` returns readable text** for ISO-8859-x and
+  UTF-16. Every non-ASCII character used to be garbled.
 - **Random "Unknown failure" crashes** when a node was wrapped again shortly
   after its parent's object was garbage collected.
 - **Worker threads.** A worker that exits after parsing, or that is stopped

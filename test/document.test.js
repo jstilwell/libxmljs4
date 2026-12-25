@@ -555,4 +555,45 @@ describe('document', () => {
       });
     });
   });
+
+  describe('toString({ encoding })', () => {
+    const source = '<r a="é€">é€ 日 😀</r>';
+    const save = (encoding, options) =>
+      libxml.parseXml(source).toString({ encoding, format: false, ...options });
+
+    it.each([
+      ['UTF-8', '<r a="é€">é€ 日 😀</r>'],
+      ['UTF-16', '<r a="é€">é€ 日 😀</r>'],
+      ['UTF-16LE', '<r a="é€">é€ 日 😀</r>'],
+      ['UTF-16BE', '<r a="é€">é€ 日 😀</r>'],
+      ['ISO-8859-1', '<r a="é&#8364;">é&#8364; &#26085; &#128512;</r>'],
+      ['iso-8859-15', '<r a="é€">é€ &#26085; &#128512;</r>'],
+      ['ASCII', '<r a="&#233;&#8364;">&#233;&#8364; &#26085; &#128512;</r>'],
+    ])('returns readable text for %s', (encoding, body) => {
+      const text = save(encoding);
+      expect(text).toBe(
+        `<?xml version="1.0" encoding="${encoding}"?>\n${body}\n`
+      );
+      expect(libxml.parseXml(text).root().text()).toBe('é€ 日 😀');
+      expect(save(encoding, { type: 'html' })).toBe(`${body}\n`);
+    });
+
+    it('decodes large documents completely', () => {
+      const text = 'aé€'.repeat(100000);
+      const doc = libxml.parseXml(`<r>${text}</r>`);
+      for (const encoding of ['ISO-8859-15', 'UTF-16', 'UTF-16BE']) {
+        expect(doc.toString({ encoding, declaration: false })).toBe(
+          `<r>${text}</r>\n`
+        );
+      }
+    });
+
+    it('throws for an encoding it does not support', () => {
+      for (const encoding of ['nope', '', 'windows-1252']) {
+        expect(() => save(encoding)).toThrow(
+          `Unsupported encoding: "${encoding}"`
+        );
+      }
+    });
+  });
 });

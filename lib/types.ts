@@ -181,8 +181,11 @@ export interface ToStringOptions {
   /** Serialize as this type regardless of the document's own type. */
   type?: 'xml' | 'html' | 'xhtml' | 'XML' | 'HTML' | 'XHTML';
   /**
-   * Output encoding. Only `Document#toString` uses it; nodes always
-   * serialize as UTF-8.
+   * The encoding to name in the XML declaration. Characters that it lacks are
+   * written as references such as `&#8364;`. The result is a string all the
+   * same, so write it out in this encoding. `toString()` throws for encodings
+   * other than UTF-8, UTF-16, ISO-8859-1 to ISO-8859-16, ASCII, and HTML (ASCII
+   * with named references). Only `Document#toString` uses it.
    */
   encoding?:
     | 'HTML'

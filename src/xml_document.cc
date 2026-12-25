@@ -238,15 +238,43 @@ Napi::Value XmlDocument::ToString(const Napi::CallbackInfo& info) {
     options |= XML_SAVE_FORMAT;
   }
 
+  xmlCharEncodingHandler *handler = xmlFindCharEncodingHandler(encoding);
+  if (handler == NULL) {
+    Napi::Error::New(env,
+                     "Unsupported encoding: \"" + std::string(encoding) + "\"")
+        .ThrowAsJavaScriptException();
+    return env.Null();
+  }
+
   xmlBuffer *buf = xmlBufferCreate();
   xmlSaveCtxt *savectx = xmlSaveToBuffer(buf, encoding, options);
   xmlSaveTree(savectx, (xmlNode *)xml_obj);
   xmlSaveFlush(savectx);
   xmlSaveClose(savectx);
+
+  // The saved bytes are in the requested encoding, but the string is made from
+  // UTF-8. The "HTML" handler writes ASCII and has no input function. More than
+  // 1 GiB is too long for a string in any encoding, so New() below throws.
+  if (handler->input != NULL && strcmp(handler->name, "UTF-8") != 0 &&
+      xmlBufferLength(buf) < (1 << 30)) {
+    xmlBuffer *decoded = xmlBufferCreate();
+    while (xmlBufferLength(buf) > 0 &&
+           xmlCharEncInFunc(handler, decoded, buf) > 0) {
+    }
+    xmlBufferFree(buf);
+    buf = decoded;
+  }
+
+  const char *text = (const char *)xmlBufferContent(buf);
+  size_t length = xmlBufferLength(buf);
+  // "UTF-16" starts with a byte order mark
+  if (length >= 3 && memcmp(text, "\xEF\xBB\xBF", 3) == 0) {
+    text += 3;
+    length -= 3;
+  }
   Napi::Value ret = env.Null();
-  if (xmlBufferLength(buf) > 0)
-    ret = Napi::String::New(env, (char *)xmlBufferContent(buf),
-                            xmlBufferLength(buf));
+  if (length > 0)
+    ret = Napi::String::New(env, text, length);
   xmlBufferFree(buf);
 
   return ret;
