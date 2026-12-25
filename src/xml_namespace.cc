@@ -125,13 +125,11 @@ Napi::Object XmlNamespace::New(Napi::Env env, xmlNs *ns) {
 
   // Create a new JS wrapper via the zero-argument constructor, then attach
   // the native pointer.
-  Napi::Object obj = constructor(env).New({});
-  // Nothing can be constructed while a worker is being terminated.
-  if (obj.IsEmpty()) {
-    return obj;
+  XmlNamespace *wrapper;
+  Napi::Object obj = Construct(env, wrapper);
+  if (wrapper != nullptr) {
+    wrapper->initFromNative(ns);
   }
-  XmlNamespace *wrapper = XmlNamespace::Unwrap(obj);
-  wrapper->initFromNative(ns);
   return obj;
 }
 

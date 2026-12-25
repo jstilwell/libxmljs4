@@ -124,19 +124,27 @@ describe('worker threads', () => {
     ['errors', `x.parseXml(bad, { recover: true })`],
     ['SaxParser', `new x.SaxParser({ startElementNS() {} }).parseString(src)`],
   ])('terminate() during %s leaves the process running', (_name, work) => {
+    // The termination can land between any two native calls, so try several
+    // moments.
     const res = run(`
       const { Worker } = require('node:worker_threads');
-      const w = new Worker(
-        'const { parentPort } = require("node:worker_threads");' +
-        'const x = require(' + JSON.stringify(entry) + ');' +
-        'const src = "<r>" + "<a b=\\'1\\'>t</a>".repeat(50000) + "</r>";' +
-        'const bad = "<r>" + "&u;".repeat(9000) + "</r>";' +
-        'const doc = x.parseXml(src);' +
-        'parentPort.postMessage(0); for (;;) ' + ${JSON.stringify(work)},
-        { eval: true }
-      );
-      w.once('message', () =>
-        setTimeout(() => w.terminate().then(() => out('alive')), 60));
+      const stopAfter = (ms) => new Promise((resolve) => {
+        const w = new Worker(
+          'const { parentPort } = require("node:worker_threads");' +
+          'const x = require(' + JSON.stringify(entry) + ');' +
+          'const src = "<r>" + "<a b=\\'1\\'>t</a>".repeat(50000) + "</r>";' +
+          'const bad = "<r>" + "&u;".repeat(9000) + "</r>";' +
+          'const doc = x.parseXml(src);' +
+          'parentPort.postMessage(0); for (;;) ' + ${JSON.stringify(work)},
+          { eval: true }
+        );
+        w.once('message', () =>
+          setTimeout(() => w.terminate().then(resolve), ms));
+      });
+      (async () => {
+        for (let i = 0; i < 12; i++) await stopAfter(11 + i * 4);
+        out('alive');
+      })();
     `);
     expectClean(res);
     expect(res.values).toEqual(['alive']);

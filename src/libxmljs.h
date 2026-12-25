@@ -63,6 +63,15 @@ template <typename T> T *UnwrapArg(Napi::Value value) {
   return (found == LiveObjects<T>().end()) ? nullptr : found->second;
 }
 
+// Create a T with no arguments, and get its native object. While a worker is
+// being terminated either step can fail; then the result is empty and
+// `wrapper` is nullptr.
+template <typename T> Napi::Object Construct(Napi::Env env, T *&wrapper) {
+  Napi::Object obj = T::constructor(env).New({});
+  wrapper = obj.IsEmpty() ? nullptr : T::Unwrap(obj);
+  return (wrapper == nullptr) ? Napi::Object() : obj;
+}
+
 #ifdef LIBXML_DEBUG_ENABLED
 static const bool debugging = true;
 #else

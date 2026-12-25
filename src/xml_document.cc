@@ -263,14 +263,12 @@ Napi::Object XmlDocument::New(Napi::Env env, xmlDoc *doc) {
     return static_cast<XmlDocument *>(doc->_private)->Value();
   }
 
-  Napi::Object obj = constructor(env).New({});
-  // Nothing can be constructed while a worker is being terminated.
-  if (obj.IsEmpty()) {
+  XmlDocument *document;
+  Napi::Object obj = Construct(env, document);
+  if (document == nullptr) {
     xmlFreeDoc(doc);
     return obj;
   }
-
-  XmlDocument *document = Napi::ObjectWrap<XmlDocument>::Unwrap(obj);
 
   // replace the document we created in the constructor
   document->xml_obj->_private = NULL;

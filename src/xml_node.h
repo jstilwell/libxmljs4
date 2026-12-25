@@ -132,10 +132,9 @@ public:
     if (XmlNode *existing = live_wrapper(node)) {
       return existing->Value_();
     }
-    Napi::Object obj = T::constructor(env).New({});
-    // Nothing can be constructed while a worker is being terminated.
-    if (!obj.IsEmpty()) {
-      T *wrapper = T::Unwrap(obj);
+    T *wrapper;
+    Napi::Object obj = Construct(env, wrapper);
+    if (wrapper != nullptr) {
       wrapper->bind(wrapper, node);
     }
     return obj;
