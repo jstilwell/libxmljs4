@@ -58,7 +58,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Impossible moves throw** instead of corrupting the tree: a node inside
   itself, or an attribute as a sibling or replacement. Methods of a node that
   no longer exists throw "This node no longer exists".
-
 - **`doc.toString({ encoding })` throws for an unsupported encoding.** It used to
   return `null`.
 - **"Too many ID attributes" is reported once** for each extra ID attribute that
